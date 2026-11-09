@@ -1,0 +1,173 @@
+/* Layout for four form factors (body.ff-*) and two scroll modes (body.dir-*).
+   lines-one: a single row of text (band, mini bar). lines-many: a tall box (sidebar, widget).
+   Colors and type come from themes.css; data-theme sits on <html> so :root defaults resolve against it. */
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--band);
+}
+
+body {
+  display: flex;
+  color: var(--text);
+  font-family: var(--face);
+  font-weight: var(--hl-weight);
+  user-select: none;
+  cursor: default;
+}
+
+/* The theme's surface texture (LED gaps, scanlines, flap hinge) sits over everything but takes no clicks. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--overlay);
+  background-size: var(--overlay-size);
+}
+.lines-many::after { background-repeat: var(--overlay-repeat-tall, repeat); }
+
+[data-theme="interstate"] body::before {
+  content: "";
+  position: fixed;
+  inset: 3px;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px solid #FFFFFF;
+  border-radius: 6px;
+}
+
+#stamp {
+  flex: none;
+  z-index: 1;
+  padding: 0 calc(var(--step) * 3);
+  background: var(--stamp-bg);
+  color: var(--stamp-fg);
+  font-size: var(--meta-size);
+  font-weight: var(--bold);
+  line-height: var(--band-h);
+  white-space: nowrap;
+  text-shadow: var(--glow);
+}
+.floating #stamp { cursor: grab; }
+.floating #stamp:active { cursor: grabbing; }
+
+#wrap {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+}
+
+#track {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  will-change: transform;
+}
+
+.item {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  text-shadow: var(--glow);
+}
+
+.tag {
+  flex: none;
+  padding: 0 calc(var(--step) * 1.5);
+  border-radius: var(--radius);
+  font-size: var(--tag-size);
+  font-weight: var(--bold);
+  line-height: 1.45;
+  letter-spacing: var(--tracking);
+}
+.tag.reddit { background: var(--reddit-bg); color: var(--reddit-fg); }
+.tag.chan { background: var(--chan-bg); color: var(--chan-fg); }
+.tag.youtube { background: var(--yt-bg); color: var(--yt-fg); }
+.tag.trend { background: var(--trend-bg); color: var(--trend-fg); }
+/* Themes with no tag fill show the board as an outlined box, like the inverse/outline pair on a terminal. */
+[data-theme="phosphor"] .tag.chan { box-shadow: inset 0 0 0 1px var(--chan-fg); }
+
+.fresh {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  background: var(--fresh);
+}
+
+.hl {
+  color: var(--hl);
+  font-size: var(--hl-size);
+  text-transform: var(--case);
+  letter-spacing: var(--tracking);
+}
+
+.meta {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--meta-size);
+  letter-spacing: var(--tracking);
+}
+
+.context {
+  color: var(--muted);
+  font-size: var(--meta-size);
+  font-weight: normal;
+  letter-spacing: var(--tracking);
+}
+.lines-one .context { flex: none; }
+.lines-one.dir-roll .context { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.lines-many .context { display: block; margin-top: calc(var(--step) * 1); line-height: 1.3; }
+
+.item:hover .hl { text-decoration: underline; text-underline-offset: 3px; }
+
+#notice {
+  padding: 0 calc(var(--step) * 4);
+  color: var(--muted);
+  font-size: var(--meta-size);
+  line-height: var(--band-h);
+}
+#notice:empty { display: none; }
+
+/* ---- one row: crawl, or roll one headline at a time ---- */
+
+.lines-one { flex-direction: row; }
+
+.lines-one .item {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 2);
+  height: var(--band-h);
+  white-space: nowrap;
+}
+
+.dir-crawl #track { flex-direction: row; }
+/* Spacing sits inside the item so its measured width is the full advance. */
+.dir-crawl .item { padding-right: calc(var(--step) * 10); }
+
+.lines-one.dir-roll #track { flex-direction: column; right: 0; }
+.lines-one.dir-roll .item { padding: 0 calc(var(--step) * 3); }
+.lines-one.dir-roll .hl { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* ---- tall box: continuous roll, headlines wrap ---- */
+
+.lines-many { flex-direction: column; }
+.lines-many #stamp { border-bottom: 1px solid var(--rule); }
+.lines-many #track { flex-direction: column; right: 0; }
+
+.lines-many .item {
+  display: block;
+  padding: calc(var(--step) * 2.5) calc(var(--step) * 3) calc(var(--step) * 3);
+  border-bottom: 1px solid var(--rule);
+}
+.lines-many .line1 {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 2);
+  margin-bottom: calc(var(--step) * 1.5);
+}
+.lines-many .hl { display: block; line-height: 1.25; }

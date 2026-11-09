@@ -1,0 +1,39 @@
+const form = document.getElementById('form');
+const subs = document.getElementById('subreddits');
+const youtube = document.getElementById('youtube');
+const google = document.getElementById('google');
+const geo = document.getElementById('geo');
+const bluesky = document.getElementById('bluesky');
+const boards = document.getElementById('boards');
+const perSource = document.getElementById('perSource');
+const problems = document.getElementById('problems');
+const save = form.querySelector('button');
+
+window.ticker.getSources().then((c) => {
+  subs.value = c.subreddits.join(' ');
+  youtube.value = c.youtube.join(' ');
+  google.checked = c.trends.google;
+  geo.value = c.trends.geo;
+  bluesky.checked = c.trends.bluesky;
+  boards.value = c.boards.join(' ');
+  perSource.value = c.perSource;
+});
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  // Saving can take a few seconds: each new YouTube channel is looked up on youtube.com.
+  save.disabled = true;
+  save.textContent = 'Looking up channels…';
+  problems.textContent = '';
+  const res = await window.ticker.saveSources({
+    subreddits: subs.value,
+    youtube: youtube.value,
+    trends: { google: google.checked, geo: geo.value, bluesky: bluesky.checked },
+    boards: boards.value,
+    perSource: perSource.value,
+  });
+  if (res.ok) return window.close();
+  problems.textContent = res.problems.join('\n');
+  save.disabled = false;
+  save.textContent = 'Save sources';
+});

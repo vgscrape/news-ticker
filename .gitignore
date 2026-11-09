@@ -1,0 +1,5 @@
+node_modules/
+.claude/settings.local.json
+*.blend1
+Thumbs.db
+dist/

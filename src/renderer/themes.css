@@ -1,0 +1,295 @@
+/* Ten looks, each taken from a real ticker or news surface. Every theme sets the same variables;
+   ticker.css only reads them. :root is Newsroom so the sources window and a missing
+   data-theme both fall back to it. Theme ids must match src/themes.js. */
+@import url("../../node_modules/@fontsource/archivo-narrow/latin-600.css");
+@import url("../../node_modules/@fontsource/archivo-narrow/latin-700.css");
+@import url("../../node_modules/@fontsource/vt323/latin-400.css");
+@import url("../../node_modules/@fontsource/ibm-plex-mono/latin-500.css");
+@import url("../../node_modules/@fontsource/ibm-plex-mono/latin-700.css");
+@import url("../../node_modules/@fontsource/newsreader/latin-600.css");
+@import url("../../node_modules/@fontsource/newsreader/latin-700.css");
+@import url("../../node_modules/@fontsource/overpass/latin-700.css");
+@import url("../../node_modules/@fontsource/overpass/latin-800.css");
+
+:root,
+[data-theme="newsroom"] {
+  /* Cable-news crawl: newsroom navy, white type, source tags in each site's own color. */
+  --band: #0F2341;
+  --text: #F2EFE6;
+  --hl: var(--text);
+  --muted: #93A3BC;
+  --reddit-bg: #FF4500;
+  --reddit-fg: #FFFFFF;
+  --chan-bg: #789922;
+  --chan-fg: #0F2341;
+  /* paper chip with YouTube red text, so it reads apart from the orange Reddit chip */
+  --yt-bg: #F2EFE6;
+  --yt-fg: #CC0000;
+  /* steel blue, a fourth hue beside orange, paper and green */
+  --trend-bg: #4A6FA5;
+  --trend-fg: #FFFFFF;
+  --fresh: #FFD23F;
+  --stamp-bg: #F2EFE6;
+  --stamp-fg: #0F2341;
+  --rule: #24395C;
+  --face: "Archivo Narrow", "Arial Narrow", sans-serif;
+  --hl-weight: 600;
+  --bold: 700; /* tags and time panel; pixel faces have no bold, so they set 400 */
+  --hl-size: 16px;
+  --tag-size: 12.5px;
+  --meta-size: 13px;
+  --case: none;
+  --tracking: 0;
+  --radius: 2px;
+  --glow: none;
+  --overlay: none;
+  --overlay-size: auto;
+  --step: 4px;
+  --band-h: 32px;
+}
+
+[data-theme="trading-floor"] {
+  /* Exchange LED board: amber diodes on black, green for one source and red for the other,
+     the up/down colors of a stock ticker. The overlay draws the gaps between diodes. */
+  --band: #050505;
+  --text: #FFB000;
+  --muted: #9A6A00;
+  --reddit-bg: transparent;
+  --reddit-fg: #FF4A2E;
+  --chan-bg: transparent;
+  --chan-fg: #3DFF6E;
+  /* the board's third diode color */
+  --yt-bg: transparent;
+  --yt-fg: #4FC3FF;
+  /* white diodes */
+  --trend-bg: transparent;
+  --trend-fg: #F2F2F2;
+  --fresh: #3DFF6E;
+  --stamp-bg: #161310;
+  --stamp-fg: #FFB000;
+  --rule: #2A2008;
+  --face: "VT323", monospace;
+  --hl-weight: 400;
+  --bold: 400;
+  --hl-size: 23px;
+  --tag-size: 21px;
+  --meta-size: 19px;
+  --case: uppercase;
+  --tracking: 0.04em;
+  --radius: 0;
+  --glow: 0 0 4px rgba(255, 176, 0, 0.55);
+  --overlay: radial-gradient(circle, transparent 0.9px, rgba(0, 0, 0, 0.62) 1.3px);
+  --overlay-size: 3px 3px;
+}
+
+[data-theme="teletext"] {
+  /* Ceefax page: black screen, the seven broadcast colors at full strength, no rounding. */
+  --band: #000000;
+  --text: #FFFFFF;
+  --muted: #00FFFF;
+  --reddit-bg: #FF0000;
+  --reddit-fg: #FFFF00;
+  --chan-bg: #00FF00;
+  --chan-fg: #000000;
+  --yt-bg: #FF00FF;
+  --yt-fg: #FFFFFF;
+  --trend-bg: #00FFFF;
+  --trend-fg: #000000;
+  --fresh: #FF00FF;
+  --stamp-bg: #0000FF;
+  --stamp-fg: #FFFF00;
+  --rule: #0000FF;
+  --face: "VT323", monospace;
+  --hl-weight: 400;
+  --bold: 400;
+  --hl-size: 22px;
+  --tag-size: 20px;
+  --meta-size: 20px;
+  --radius: 0;
+}
+
+[data-theme="departures"] {
+  /* Split-flap board: charcoal flaps, cream capitals, the yellow of a station clock.
+     The overlay is the hinge line across the middle of every flap. */
+  --band: #1C1C1C;
+  --text: #F5F1E0;
+  --muted: #9C978A;
+  --reddit-bg: #2E2E2E;
+  --reddit-fg: #FF7A45;
+  --chan-bg: #2E2E2E;
+  --chan-fg: #A6D05A;
+  --yt-bg: #2E2E2E;
+  --yt-fg: #6EC1FF;
+  --trend-bg: #2E2E2E;
+  --trend-fg: #FFC72C;
+  --fresh: #FFC72C;
+  --stamp-bg: #FFC72C;
+  --stamp-fg: #1C1C1C;
+  --rule: #000000;
+  --hl-weight: 700;
+  --hl-size: 15px;
+  --tag-size: 13px;
+  --meta-size: 12.5px;
+  --case: uppercase;
+  --tracking: 0.05em;
+  --radius: 1px;
+  --overlay: linear-gradient(to bottom, transparent calc(50% - 1px), rgba(0, 0, 0, 0.5) calc(50% - 1px), rgba(0, 0, 0, 0.5) 50%, transparent 50%);
+  --overlay-size: 100% var(--band-h);
+  --overlay-repeat-tall: no-repeat; /* one hinge per flap: in tall layouts only the time panel is a flap */
+}
+
+[data-theme="broadsheet"] {
+  /* Newsprint: warm grey paper, black ink, a serif headline face, rules between stories. */
+  --band: #EDE8DC;
+  --text: #161616;
+  --muted: #6B655A;
+  --reddit-bg: #B8361C;
+  --reddit-fg: #FFFFFF;
+  --chan-bg: #4C6626;
+  --chan-fg: #FFFFFF;
+  --yt-bg: #1F3A5F;
+  --yt-fg: #FFFFFF;
+  --trend-bg: #6B655A;
+  --trend-fg: #FFFFFF;
+  --fresh: #B8361C;
+  --stamp-bg: #161616;
+  --stamp-fg: #EDE8DC;
+  --rule: #161616;
+  --face: "Newsreader", Georgia, serif;
+  --hl-weight: 600;
+  --hl-size: 17px;
+  --tag-size: 12.5px;
+  --meta-size: 13px;
+  --radius: 0;
+}
+
+[data-theme="phosphor"] {
+  /* Green-screen terminal: P1 phosphor on near-black, inverse video for tags, scanlines. */
+  --band: #031A0B;
+  --text: #4BFF8A;
+  --muted: #23A356;
+  --reddit-bg: #4BFF8A;
+  --reddit-fg: #031A0B;
+  --chan-bg: transparent;
+  --chan-fg: #4BFF8A;
+  /* dim block: the third state after inverse and outline */
+  --yt-bg: #0E4024;
+  --yt-fg: #4BFF8A;
+  /* brighter phosphor, no box */
+  --trend-bg: transparent;
+  --trend-fg: #C8FFDA;
+  --fresh: #4BFF8A;
+  --stamp-bg: #4BFF8A;
+  --stamp-fg: #031A0B;
+  --rule: #0E4024;
+  --face: "IBM Plex Mono", monospace;
+  --hl-weight: 500;
+  --hl-size: 14px;
+  --tag-size: 12.5px;
+  --meta-size: 12.5px;
+  --radius: 0;
+  --glow: 0 0 6px rgba(75, 255, 138, 0.45);
+  --overlay: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.28) 0 1px, transparent 1px 3px);
+  --overlay-size: auto;
+}
+
+[data-theme="interstate"] {
+  /* Highway guide sign: sign green, white legend inside a white border, route-shield blue
+     and warning yellow for the two sources. */
+  --band: #00653A;
+  --text: #FFFFFF;
+  --muted: #B9DFC9;
+  --reddit-bg: #1F4E9C;
+  --reddit-fg: #FFFFFF;
+  --chan-bg: #FFD100;
+  --chan-fg: #111111;
+  /* brown attraction-sign color */
+  --yt-bg: #6B3E26;
+  --yt-fg: #FFFFFF;
+  /* work-zone orange */
+  --trend-bg: #F47B20;
+  --trend-fg: #111111;
+  --fresh: #FFD100;
+  --stamp-bg: #FFFFFF;
+  --stamp-fg: #00653A;
+  --rule: #3D8B63;
+  --face: "Overpass", "Arial", sans-serif;
+  --hl-weight: 700;
+  --hl-size: 15px;
+  --tag-size: 12.5px;
+  --meta-size: 12.5px;
+  --radius: 4px;
+}
+
+[data-theme="yotsuba"] {
+  /* 4chan's original board style: cream page, maroon text, red subject lines, green names. */
+  --band: #FFFFEE;
+  --text: #800000;
+  --hl: #CC1105;
+  --muted: #8F6A5A;
+  --reddit-bg: #F0E0D6;
+  --reddit-fg: #CC1105;
+  --chan-bg: #F0E0D6;
+  --chan-fg: #117743;
+  --yt-bg: #F0E0D6;
+  --yt-fg: #0F0C5D;
+  --trend-bg: #EEAA88;
+  --trend-fg: #800000;
+  --fresh: #117743;
+  --stamp-bg: #F0E0D6;
+  --stamp-fg: #800000;
+  --rule: #D9BFB7;
+  --face: Arial, Helvetica, sans-serif;
+  --hl-weight: 700;
+  --hl-size: 14px;
+  --tag-size: 12.5px;
+  --meta-size: 12.5px;
+  --radius: 0;
+}
+
+[data-theme="old-reddit"] {
+  /* old.reddit.com: white page, pale blue header, Verdana, link-blue titles. */
+  --band: #FFFFFF;
+  --text: #222222;
+  --hl: #0000FF;
+  --muted: #888888;
+  --reddit-bg: #CEE3F8;
+  --reddit-fg: #336699;
+  --chan-bg: #EEEEEE;
+  --chan-fg: #336699;
+  --yt-bg: #FFE9E3;
+  --yt-fg: #CC0000;
+  --trend-bg: #FFFFCC;
+  --trend-fg: #996600;
+  --fresh: #FF4500;
+  --stamp-bg: #CEE3F8;
+  --stamp-fg: #336699;
+  --rule: #E5E5E5;
+  --face: Verdana, Arial, sans-serif;
+  --hl-weight: 400;
+  --hl-size: 14px;
+  --tag-size: 11px;
+  --meta-size: 11px;
+  --radius: 0;
+}
+
+[data-theme="darkroom"] {
+  /* Night use: only deep reds on black, so a band on a dark desk doesn't wash out your eyes. */
+  --band: #0A0303;
+  --text: #B3261E;
+  --muted: #6E1A14;
+  --reddit-bg: #2A0A08;
+  --reddit-fg: #D9381E;
+  --chan-bg: #2A0A08;
+  --chan-fg: #A8551F;
+  /* still red, lighter than the other two tags */
+  --yt-bg: #2A0A08;
+  --yt-fg: #E8574A;
+  /* pale red on a deeper chip */
+  --trend-bg: #4A100C;
+  --trend-fg: #E0A39C;
+  --fresh: #D9381E;
+  --stamp-bg: #2A0A08;
+  --stamp-fg: #B3261E;
+  --rule: #2A0A08;
+}

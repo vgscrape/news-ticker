@@ -1,0 +1,36 @@
+# Design
+
+A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme.
+
+## Themes
+
+The values are in `src/renderer/themes.css`; the menu order is in `src/themes.js`. All themes set the same variables (`--band`, `--text`, `--hl`, `--muted`, `--reddit-bg/fg`, `--yt-bg/fg`, `--trend-bg/fg`, `--chan-bg/fg`, `--fresh`, `--stamp-bg/fg`, `--rule`, `--face`, sizes, `--case`, `--radius`, `--glow`, `--overlay`).
+
+| Theme | Taken from | Face | Signature |
+|---|---|---|---|
+| Newsroom | Cable-news crawl | Archivo Narrow | Navy band, tags in each site's own color |
+| Trading Floor | Exchange LED board | VT323 | Amber diodes, dot-gap overlay, red/green tags like up/down |
+| Teletext | Ceefax page | VT323 | Seven broadcast colors at full strength, blue time panel |
+| Departures | Split-flap board | Archivo Narrow caps | Hinge line across each flap, station-clock yellow |
+| Broadsheet | Newsprint | Newsreader | Grey-cream paper, rules between stories |
+| Phosphor | Green-screen terminal | IBM Plex Mono | Scanlines, slight glow, inverse-video tags |
+| Interstate | Highway guide sign | Overpass | Sign green with a white inset border, shield-blue and warning-yellow tags |
+| Yotsuba | 4chan's original style | Arial | Cream page, red subject lines, green names |
+| Old Reddit | old.reddit.com | Verdana | Link-blue titles, pale blue header |
+| Darkroom | Night use | Archivo Narrow | Only deep reds on black |
+
+## Form factors
+
+- **Band**: full width, 32 px, docked at the top or bottom. Crawls, or rolls one headline at a time.
+- **Mini bar**: 640×32, floating. Same scroll modes as the band.
+- **Sidebar**: 360 px wide, full height, docked left or right. Rolls continuously; headlines wrap.
+- **Widget**: 420×280, floating. Same layout as the sidebar.
+
+Floating windows move by dragging the time panel. Tall windows never crawl, because a sideways crawl in a narrow box shows only a few words at a time.
+
+## Shape and motion
+
+- Spacing base 4 px. Radius comes from the theme: 0 for screens and print, 2 px for chips, 4 px for the road sign.
+- No drop shadows. Glow appears only on the two light-emitting themes (LED, phosphor).
+- Trending topics are bare phrases, so each carries a context line in the muted color: a related headline for Google, a description for Bluesky.
+- Motion is constant speed only. Hover pauses, and the wheel scrubs forward. A one-row roll holds each headline 2.5–6 s, depending on speed.
