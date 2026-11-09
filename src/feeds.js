@@ -1,4 +1,5 @@
-// Fetching and ranking. No Electron imports, so tools/probe.mjs can run it under plain node.
+// Fetching and ranking. No Electron imports: the app hands in Electron's fetch via setFetch(),
+// and tools/probe.mjs does the same when it runs under Electron.
 const { XMLParser } = require('fast-xml-parser');
 
 const USER_AGENT = 'desktop-news-ticker/0.1 (personal use)';
@@ -39,8 +40,22 @@ function asArray(x) {
   return Array.isArray(x) ? x : [x];
 }
 
+// Reddit answers 403 to Node's built-in fetch while the same request (same URL, same honest
+// User-Agent) from curl or Electron's Chromium network stack gets 200, so the app swaps in net.fetch.
+let fetchImpl = globalThis.fetch;
+function setFetch(fn) {
+  fetchImpl = fn;
+}
+
+// Without a limit, a request that never answers (common right after the PC wakes from sleep)
+// leaves its source's refresh loop waiting forever, and the ticker shows the same headlines for hours.
+const REQUEST_TIMEOUT_MS = 20_000;
+
 async function get(url, headers = {}) {
-  return fetch(url, { headers: { 'User-Agent': USER_AGENT, ...headers } });
+  return fetchImpl(url, {
+    headers: { 'User-Agent': USER_AGENT, ...headers },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
 }
 
 // Reddit's JSON endpoints answer 403 without OAuth; the RSS feed does not.
@@ -268,6 +283,8 @@ function interleave(lists) {
 }
 
 module.exports = {
+  setFetch,
+  REQUEST_TIMEOUT_MS,
   SUBREDDIT_NAME,
   BOARD_NAME,
   fetchSubreddit,

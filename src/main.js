@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, screen, shell } = require('electron');
 const {
   SUBREDDIT_NAME,
   BOARD_NAME,
@@ -9,6 +9,8 @@ const {
   fetchBoard,
   rankThreads,
   interleave,
+  setFetch,
+  REQUEST_TIMEOUT_MS,
   parseYoutubeRef,
   resolveYoutubeChannel,
   fetchYoutube,
@@ -80,6 +82,19 @@ let redditTimer = null;
 let chanTimer = null;
 let openableUrls = new Set();
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Second line of defence behind the per-request timeout in feeds.js: covers the whole fetch
+// including reading the body, so every refresh loop is guaranteed to reach its next schedule.
+function deadline(promise, label) {
+  const ms = REQUEST_TIMEOUT_MS * 2;
+  let timer;
+  const expired = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: no answer in ${ms / 1000} s`)), ms);
+  });
+  return Promise.race([promise, expired]).finally(() => clearTimeout(timer));
+}
+
 const userFile = (name) => path.join(app.getPath('userData'), name);
 
 function readJson(file, fallback) {
@@ -104,13 +119,72 @@ function saveCache() {
   fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, youtube: cache.youtube, trends: cache.trends, chan }));
 }
 
-function publish() {
+// ---- What you've already seen. The renderer reports each headline as it comes on screen; that
+// history (kept 2 days, saved across restarts) decides the order after a reopen: headlines you
+// haven't seen go first, so reopening doesn't replay the same top posts.
+const SHOWN_KEEP_MS = 48 * 3600_000;
+const SEEN_RECENTLY_MS = 6 * 3600_000; // after this, a headline counts as unseen again for ordering
+let shown = new Map(); // id -> last time it came on screen
+let shownDirty = false;
+
+function loadShown() {
+  const cutoff = Date.now() - SHOWN_KEEP_MS;
+  shown = new Map(Object.entries(readJson(userFile('shown.json'), {})).filter(([, t]) => t > cutoff));
+}
+
+function saveShown() {
+  if (!shownDirty) return;
+  const cutoff = Date.now() - SHOWN_KEEP_MS;
+  for (const [id, t] of shown) if (t < cutoff) shown.delete(id);
+  fs.writeFileSync(userFile('shown.json'), JSON.stringify(Object.fromEntries(shown)));
+  shownDirty = false;
+}
+
+// Stable within each group: unseen keep the source's own rank order; seen ones go last,
+// longest-ago first. `unseen` (the marker) is only set for sources you've watched before, so a
+// first launch or a newly added source doesn't mark everything.
+function orderBySeen(items) {
+  const now = Date.now();
+  const watched = items.some((it) => shown.has(it.id));
+  const fresh = [];
+  const seen = [];
+  for (const it of items) {
+    const at = shown.get(it.id);
+    const tagged = { ...it, unseen: watched && at === undefined };
+    if (at === undefined || now - at > SEEN_RECENTLY_MS) fresh.push(tagged);
+    else seen.push(tagged);
+  }
+  seen.sort((a, b) => shown.get(a.id) - shown.get(b.id));
+  return [...fresh, ...seen];
+}
+
+// A source counts as stale when its newest successful fetch is older than this. Every source is
+// scheduled far more often (Reddit about every 2½ min, the rest every 3–10 min).
+const STALE_AFTER_MS = 30 * 60_000;
+
+function staleSources() {
+  const now = Date.now();
+  const groups = [];
+  if (config.subreddits.length) {
+    groups.push({ label: 'Reddit', at: Math.max(0, ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0)) });
+  }
+  for (const c of config.youtube) groups.push({ label: c.title, at: cache.youtube[c.id]?.fetchedAt ?? 0 });
+  for (const k of trendKeys()) groups.push({ label: TREND_LABELS[k], at: cache.trends[k]?.fetchedAt ?? 0 });
+  for (const b of config.boards) groups.push({ label: `/${b}/`, at: cache.chan[b]?.fetchedAt ?? 0 });
+  // Never-fetched sources are reported as "waiting", not stale.
+  return groups
+    .filter((g) => g.at > 0 && now - g.at > STALE_AFTER_MS)
+    .sort((a, b) => a.at - b.at)
+    .map((g) => ({ label: g.label, ageMin: Math.round((now - g.at) / 60_000) }));
+}
+
+function publish({ restart = false } = {}) {
   const lists = [
     ...config.subreddits.map((s) => cache.reddit[s]?.items ?? []),
     ...config.youtube.map((c) => cache.youtube[c.id]?.items ?? []),
     ...trendKeys().map((k) => cache.trends[k]?.items ?? []),
     ...config.boards.map((b) => cache.chan[b]?.items ?? []),
-  ];
+  ].map(orderBySeen);
   const fetched = [
     ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0),
     ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
@@ -132,6 +206,8 @@ function publish() {
     items,
     updatedAt: Math.max(0, ...fetched) || null,
     waiting,
+    stale: staleSources(),
+    restart,
     errors: [...errors].map(([source, message]) => ({ source, message })),
   };
   ticker?.webContents.send('feed', payload);
@@ -188,11 +264,11 @@ async function redditTick() {
   lastRedditAt = Date.now();
   try {
     if (target) {
-      const items = await fetchSubreddit(target, config.perSource);
+      const items = await deadline(fetchSubreddit(target, config.perSource), `r/${target}`);
       cache.reddit[target] = { ...cache.reddit[target], full: items, fullAt: Date.now() };
       mergeReddit(target);
     } else {
-      const groups = await fetchRedditTop(subs, COMBINED_LIMIT);
+      const groups = await deadline(fetchRedditTop(subs, COMBINED_LIMIT), 'Reddit combined feed');
       for (const s of subs) {
         cache.reddit[s] = { ...cache.reddit[s], combined: groups.get(s), combinedAt: Date.now() };
         mergeReddit(s);
@@ -227,14 +303,23 @@ function trendKeys() {
   return keys;
 }
 
+// Refresh now: everything except Reddit fetches immediately; Reddit goes as soon as its
+// one-a-minute window allows, as a combined request so every subreddit updates together.
+async function refreshNow() {
+  combinedNext = true;
+  scheduleReddit(lastRedditAt + REDDIT_GAP_MS - Date.now());
+  await Promise.all([youtubeTick(), trendsTick(), chanTick()]);
+  publish({ restart: true });
+}
+
 let trendsTimer = null;
 async function trendsTick() {
   clearTimeout(trendsTimer);
   for (const k of trendKeys()) {
     try {
       const items = k === 'bluesky'
-        ? await fetchBlueskyTrends(config.perSource)
-        : await fetchGoogleTrends(config.trends.geo, config.perSource);
+        ? await deadline(fetchBlueskyTrends(config.perSource), TREND_LABELS[k])
+        : await deadline(fetchGoogleTrends(config.trends.geo, config.perSource), TREND_LABELS[k]);
       cache.trends[k] = { items, fetchedAt: Date.now() };
       errors.delete(TREND_LABELS[k]);
     } catch (e) {
@@ -251,7 +336,7 @@ async function youtubeTick() {
   for (const [i, ch] of config.youtube.entries()) {
     if (i > 0) await new Promise((r) => setTimeout(r, YOUTUBE_GAP_MS));
     try {
-      cache.youtube[ch.id] = { items: await fetchYoutube(ch, config.perSource), fetchedAt: Date.now() };
+      cache.youtube[ch.id] = { items: await deadline(fetchYoutube(ch, config.perSource), `YouTube ${ch.title}`), fetchedAt: Date.now() };
       errors.delete(`YouTube ${ch.title}`);
     } catch (e) {
       errors.set(`YouTube ${ch.title}`, e.message);
@@ -266,7 +351,7 @@ async function chanTick() {
   for (const [i, board] of config.boards.entries()) {
     if (i > 0) await new Promise((r) => setTimeout(r, CHAN_GAP_MS));
     try {
-      const got = await fetchBoard(board, config.perSource, cache.chan[board]);
+      const got = await deadline(fetchBoard(board, config.perSource, cache.chan[board]), `/${board}/`);
       cache.chan[board] = { ...got, fetchedAt: Date.now() };
       errors.delete(`/${board}/`);
     } catch (e) {
@@ -457,6 +542,7 @@ function buildMenu() {
       submenu: Object.keys(SPEEDS).map((s) => radio('speed', s, s[0].toUpperCase() + s.slice(1))),
     },
     { type: 'separator' },
+    { label: 'Refresh now', click: () => refreshNow() },
     { label: 'Edit sources…', click: openSources },
     { type: 'separator' },
     { label: 'Quit ticker', click: () => app.quit() },
@@ -581,6 +667,12 @@ ipcMain.on('open', (_e, url) => {
   if (u.protocol === 'https:' && openableUrls.has(url)) shell.openExternal(u.href);
 });
 
+ipcMain.on('shown', (_e, id) => {
+  if (typeof id !== 'string' || id.length > 200) return;
+  shown.set(id, Date.now());
+  shownDirty = true;
+});
+
 ipcMain.on('menu', () => {
   if (ticker) buildMenu().popup({ window: ticker });
 });
@@ -601,7 +693,6 @@ ipcMain.on('drag:end', () => {
   saveConfig();
 });
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Stacks captures into one PNG: one-row windows top to bottom, tall ones side by side,
 // with a 6 px grey gutter. Captures are cropped to a common size first.
@@ -661,6 +752,17 @@ async function runSnap() {
   fs.writeFileSync(snapPath, (await capture({ w: 99999, h: 99999 })).toPNG());
   console.log(`snap: ${snapPath}`);
   console.log(`renderer: ${JSON.stringify(await ticker.webContents.executeJavaScript('window.tickerDebug()'))}`);
+  // Refresh now: every non-Reddit source refetches, and the crawl restarts its pass.
+  const before = Date.now();
+  await refreshNow();
+  await sleep(500);
+  const refreshed = [
+    ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
+    ...trendKeys().map((k) => cache.trends[k]?.fetchedAt ?? 0),
+    ...config.boards.map((b) => cache.chan[b]?.fetchedAt ?? 0),
+  ].filter((t) => t >= before).length;
+  const after = await ticker.webContents.executeJavaScript('window.tickerDebug()');
+  console.log(`refresh now: ${refreshed} sources refetched, crawl restarted at ${after.firstOnTrack[0]}, offset ${after.offset}`);
   if (!FORM_FACTORS[config.formFactor].docks) {
     // Drag path without drag:end, which would save the position into the real config.
     const before = ticker.getPosition();
@@ -710,9 +812,16 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.whenReady().then(() => {
+    setFetch(net.fetch);
     config = loadConfig();
     if (snapPath) applySnapOverrides();
     cache = { reddit: {}, youtube: {}, trends: {}, chan: {}, ...readJson(userFile('cache.json'), {}) };
+    loadShown();
+    // Snap runs read the history but never write it, like the config.
+    if (!snapPath) {
+      setInterval(saveShown, 60_000);
+      app.on('before-quit', saveShown);
+    }
     // Caches written before the combined feed hold one list per subreddit from its own fetch.
     for (const c of Object.values(cache.reddit)) {
       if (!c.full && !c.combined && c.items) Object.assign(c, { full: c.items, fullAt: c.fetchedAt });

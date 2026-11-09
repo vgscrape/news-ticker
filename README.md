@@ -14,8 +14,10 @@ npm start
   - **Theme**: ten looks, listed in `DESIGN.md`.
   - **Form factor**: band across the screen, mini bar, sidebar, or widget.
   - **Scroll**: crawl sideways, or roll upward. The sidebar and widget always roll.
-  - **Position**, **Speed**, **Edit sources…**, and **Quit**.
+  - **Position**, **Speed**, **Refresh now**, **Edit sources…**, and **Quit**.
 - The mini bar and widget float; drag the time panel to move them.
+- Headlines you haven't seen come first. The ticker remembers what has scrolled past for two days, so reopening it doesn't replay the same top posts, and a small square marks headlines that are new to you.
+- The time panel shows when the feed last updated. If a source stops updating for 30 minutes, it says so instead (for example "Reddit 3h old"), and hovering shows the error.
 
 ## Limits
 
@@ -27,5 +29,5 @@ npm start
 
 ## Checks
 
-- `npm run probe`: fetches one subreddit and one board live and checks the parsing and ranking.
+- `npm run probe`: fetches each kind of source live and checks the parsing and ranking. It runs inside Electron, because Reddit refuses Node's built-in fetch with a 403 and the app uses Electron's network stack.
 - `npm run snap`: starts the app, captures the window to `snap.png`, and prints the scroll state. You can add `-- --form=widget --dir=roll --theme=phosphor` to choose a layout, or `--sheet` to capture all ten themes into one image. Snap runs never change your saved settings.

@@ -8,18 +8,19 @@ const track = document.getElementById('track');
 const stamp = document.getElementById('stamp');
 const notice = document.getElementById('notice');
 
-const FRESH_FOR_MS = 15 * 60_000; // how long a newly arrived headline keeps its marker
 const FILL_AHEAD_PX = 300; // build this far past the far edge so items never pop in visibly
 const MAX_DT_S = 0.1; // after a stall (sleep, hidden), resume rather than leap
 
+// list arrives from main already ordered per source with headlines you haven't seen first.
+// Within a session every headline is shown once before any repeats: shownThisPass tracks that.
 let list = [];
-let cursor = 0;
-let lastAppendedId = null;
+const shownThisPass = new Set();
+let repeatAt = 0; // only used when every headline is already on screen at once
 let offset = 0;
 let total = 0; // sum of item sizes along the axis, each measured once at append time
 const sizes = [];
+const ids = []; // id of each item on the track, parallel to sizes
 let holdUntil = 0;
-let frontId = null; // headline at the front of the view, kept across rebuilds
 
 let control = {
   paused: false,
@@ -36,10 +37,6 @@ let stepped = false;
 let floating = false;
 let hovering = false;
 let lastT = null;
-
-const baselined = new Set();
-const seen = new Set();
-const freshUntil = new Map();
 
 function ago(ms) {
   const m = Math.max(0, Math.round((Date.now() - ms) / 60_000));
@@ -78,7 +75,8 @@ function makeItem(it) {
   a.title = it.context ? `${it.title}
 ${it.context}` : it.title;
   const tag = span(`tag ${TAG_CLASS[it.kind]}`, it.source);
-  const fresh = (freshUntil.get(it.id) ?? 0) > Date.now() ? span('fresh') : null;
+  // Marker: you have never had this headline on screen before (main keeps that history across restarts).
+  const fresh = it.unseen ? span('fresh') : null;
   const hl = span('hl', it.title);
   // Trending topics are bare phrases ("cfp"); the context line says what the story is.
   const context = it.context ? span('context', it.context) : null;
@@ -103,16 +101,30 @@ function viewSize() {
   return axis === 'x' ? wrap.clientWidth : wrap.clientHeight;
 }
 
+function nextItem() {
+  const onTrack = new Set(ids);
+  let it = list.find((x) => !shownThisPass.has(x.id) && !onTrack.has(x.id));
+  if (it) return it;
+  // Pass complete: start the next one, still skipping what's already on screen.
+  shownThisPass.clear();
+  for (const id of ids) shownThisPass.add(id);
+  it = list.find((x) => !shownThisPass.has(x.id));
+  if (it) return it;
+  // So few headlines that all of them fit on screen at once: repeat them in order.
+  return list[repeatAt++ % list.length];
+}
+
 function fill() {
   const need = viewSize() + FILL_AHEAD_PX;
   while (list.length && offset + total < need) {
-    const it = list[cursor % list.length];
-    cursor = (cursor + 1) % list.length;
-    lastAppendedId = it.id;
+    const it = nextItem();
+    shownThisPass.add(it.id);
+    window.ticker.shown(it.id);
     const el = makeItem(it);
     track.append(el);
     const s = axis === 'x' ? el.offsetWidth : el.offsetHeight;
     sizes.push(s);
+    ids.push(it.id);
     total += s;
   }
 }
@@ -120,6 +132,7 @@ function fill() {
 function dropPassed() {
   while (sizes.length && offset + sizes[0] <= 0) {
     const s = sizes.shift();
+    ids.shift();
     offset += s;
     total -= s;
     track.firstElementChild.remove();
@@ -154,20 +167,14 @@ function frame(t) {
 // Clear the track and lay it out again: needed whenever layout, theme or window size changes,
 // because every stored size was measured under the old ones.
 function rebuild() {
+  // What was on screen goes back in the queue, so a theme or layout switch doesn't skip it.
+  for (const id of ids) shownThisPass.delete(id);
   track.replaceChildren();
   sizes.length = 0;
+  ids.length = 0;
   total = 0;
   offset = 0;
   holdUntil = performance.now() + (stepped ? control.holdMs : 0);
-  // Start from the headline that was at the front, not wherever the queue had got to.
-  const front = list.findIndex((it) => it.id === frontId);
-  if (front >= 0) cursor = front;
-}
-
-function rememberFront() {
-  const first = track.firstElementChild;
-  const idx = first ? list.findIndex((it) => it.url === first.dataset.url) : -1;
-  frontId = idx >= 0 ? list[idx].id : null;
 }
 
 function applyControl(c) {
@@ -178,37 +185,38 @@ function applyControl(c) {
   floating = c.formFactor === 'widget' || c.formFactor === 'mini';
   root.dataset.theme = c.theme;
   body().className = `ff-${c.formFactor} dir-${c.direction} ${lines}${floating ? ' floating' : ''}`;
-  rememberFront();
   rebuild();
 }
 
+function hoursMins(min) {
+  return min < 60 ? `${min}m` : `${Math.round(min / 60)}h`;
+}
+
 function showStamp(p) {
-  if (p.updatedAt) {
+  // A source that stopped updating must show here, not hide behind another source's fresh time.
+  if (p.stale.length) {
+    const [first, ...rest] = p.stale;
+    stamp.textContent = `${first.label} ${hoursMins(first.ageMin)} old${rest.length ? ` +${rest.length}` : ''}`;
+  } else if (p.updatedAt) {
     const d = new Date(p.updatedAt);
     stamp.textContent = `Updated ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   } else {
     stamp.textContent = 'Fetching';
   }
-  const lines = p.errors.map((e) => e.message);
+  const lines = p.stale.map((x) => `${x.label}: last updated ${hoursMins(x.ageMin)} ago`);
+  lines.push(...p.errors.map((e) => e.message));
   if (p.waiting.length) lines.push(`Not fetched yet: ${p.waiting.join(', ')}`);
   if (floating) lines.push('Drag here to move');
   stamp.title = lines.join('\n');
 }
 
 window.ticker.onFeed((p) => {
-  const now = Date.now();
-  const sourcesNow = new Set();
-  for (const it of p.items) {
-    // Each source's first appearance is its baseline; only later arrivals in it count as new.
-    if (!seen.has(it.id) && baselined.has(it.source)) freshUntil.set(it.id, now + FRESH_FOR_MS);
-    seen.add(it.id);
-    sourcesNow.add(it.source);
-  }
-  for (const s of sourcesNow) baselined.add(s);
-  // Carry on from the headline after the last one queued, so a refresh doesn't restart the loop.
-  const at = p.items.findIndex((it) => it.id === lastAppendedId);
-  cursor = at >= 0 ? (at + 1) % p.items.length : p.items.length ? cursor % p.items.length : 0;
   list = p.items;
+  if (p.restart) {
+    // Refresh now: start a fresh pass so new headlines come straight in.
+    shownThisPass.clear();
+    rebuild();
+  }
   notice.textContent = list.length ? '' : `Waiting for ${p.waiting.join(', ') || 'feeds'}…`;
   showStamp(p);
 });
@@ -217,8 +225,8 @@ window.ticker.onControl(applyControl);
 
 // Fonts swap in after first layout and change every item's size; the window can be resized by a
 // form-factor switch or a display change. Both invalidate the stored sizes.
-document.fonts.addEventListener('loadingdone', () => { rememberFront(); rebuild(); });
-window.addEventListener('resize', () => { rememberFront(); rebuild(); });
+document.fonts.addEventListener('loadingdone', rebuild);
+window.addEventListener('resize', rebuild);
 
 wrap.addEventListener('mouseenter', () => { hovering = true; });
 wrap.addEventListener('mouseleave', () => { hovering = false; });
@@ -257,10 +265,14 @@ stamp.addEventListener('pointerup', () => {
 // Read by `npm run snap` to report scroll state as numbers.
 window.tickerDebug = () => ({
   theme: root.dataset.theme,
+  stamp: stamp.textContent,
   layout: body().className,
   axis,
   stepped,
   listLength: list.length,
+  shownThisPass: shownThisPass.size,
+  unseenInList: list.filter((x) => x.unseen).length,
+  firstOnTrack: ids.slice(0, 3),
   onTrack: sizes.length,
   offset: Math.round(offset),
   total,

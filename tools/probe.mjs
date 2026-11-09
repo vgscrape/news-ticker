@@ -1,9 +1,12 @@
 // Live check of the feed layer: hits the real endpoints once each and asserts the shape.
-// Usage: node tools/probe.mjs [subreddit] [board]
+// Usage: npm run probe -- [subreddit] [board]
+// npm run probe starts it through tools/probe-electron.cjs, so requests use the app's network
+// stack. Run directly with node it uses Node's fetch, which Reddit answers with 403.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
+const viaElectron = Boolean(process.versions.electron);
 const {
   fetchSubreddit,
   fetchRedditTop,
@@ -117,4 +120,4 @@ for (const it of b.items.slice(0, 4)) console.log(`  #${it.rank} ${it.replies}r 
 await new Promise((res) => setTimeout(res, 1100));
 const again = await fetchBoard(board, 10, b);
 console.log(`/${board}/ refetch with If-Modified-Since: ${again.threads === b.threads ? '304, reused cache' : 'changed, fresh data'}`);
-console.log('probe ok');
+console.log(`probe ok (${viaElectron ? 'Electron net.fetch' : 'Node fetch'})`);

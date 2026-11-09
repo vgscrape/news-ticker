@@ -2,11 +2,11 @@
   "name": "news-ticker",
   "version": "0.1.0",
   "private": true,
-  "description": "Always-on-top desktop crawl of the top Reddit posts and busiest 4chan threads",
+  "description": "Always-on-top desktop headline ticker for Reddit, YouTube, trending topics and 4chan",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "probe": "node tools/probe.mjs",
+    "probe": "electron tools/probe-electron.cjs",
     "snap": "electron . --snap=snap.png"
   },
   "dependencies": {
