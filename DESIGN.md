@@ -1,6 +1,6 @@
 # Design
 
-A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme.
+A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme. Newer sources join the group they belong to rather than adding a fifth color: Hacker News takes the Reddit chip (both are vote-ranked link sites, and HN's own orange is Reddit's in Newsroom), and Mastodon's trending links take the trending chip.
 
 ## Themes
 
@@ -33,4 +33,4 @@ Floating windows move by dragging the time panel. Tall windows never crawl, beca
 - Spacing base 4 px. Radius comes from the theme: 0 for screens and print, 2 px for chips, 4 px for the road sign.
 - No drop shadows. Glow appears only on the two light-emitting themes (LED, phosphor).
 - Trending topics are bare phrases, so each carries a context line in the muted color: a related headline for Google, a description for Bluesky.
-- Motion is constant speed only. Hover pauses, and the wheel scrubs forward. A one-row roll holds each headline 2.5–6 s, depending on speed.
+- Motion is constant speed only. Hover pauses, and the wheel scrubs forward. A one-row roll holds each headline 1.6–6 s, depending on speed.

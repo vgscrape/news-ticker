@@ -233,6 +233,88 @@ async function fetchBlueskyTrends(limit) {
     }));
 }
 
+// ---- Hacker News: the official API (hacker-news.firebaseio.com) lists the front page in HN's own
+// order, which already weighs points against age, so it surfaces what's rising now rather than
+// the day's biggest. Each story is a separate request; the API states no rate limit.
+
+const HN_ITEM_PAGE = 'https://news.ycombinator.com/item?id=';
+const HN_HOST = /(^|\.)ycombinator\.com$/;
+// YC job ads sit in the front-page list (about one per 30) and are dropped, so a few extra are fetched.
+const HN_SPARE = 3;
+
+async function fetchHackerNews(limit) {
+  const res = await get('https://hacker-news.firebaseio.com/v0/topstories.json');
+  if (!res.ok) throw new Error(`Hacker News: HTTP ${res.status}`);
+  const ids = (await res.json()).slice(0, limit + HN_SPARE);
+  const stories = await Promise.all(ids.map(async (id) => {
+    const r = await get(`https://hacker-news.firebaseio.com/v0/item/${id}.json`);
+    if (!r.ok) throw new Error(`Hacker News item ${id}: HTTP ${r.status}`);
+    return r.json();
+  }));
+  return parseHnStories(stories, limit);
+}
+
+// Like Reddit, a story opens its discussion page, which links the article at the top; the
+// article's site is shown alongside. Text posts (Ask HN, some Show HN) have no url.
+function parseHnStories(stories, limit) {
+  return stories
+    .filter((s) => s && s.type === 'story' && !s.dead && !s.deleted && s.title)
+    .slice(0, limit)
+    .map((s, i) => {
+      const host = s.url ? new URL(s.url).hostname.replace(/^www\./, '') : null;
+      return {
+        id: `hn:${s.id}`,
+        kind: 'hn',
+        source: 'Hacker News',
+        title: String(s.title).trim(),
+        url: `${HN_ITEM_PAGE}${s.id}`,
+        domain: host && !HN_HOST.test(host) ? host : null,
+        rank: i + 1,
+        postedAt: s.time * 1000,
+        replies: s.descendants ?? 0,
+        points: s.score,
+      };
+    });
+}
+
+// ---- Mastodon trending links: news articles ranked by how much they're being shared. Trends are
+// per server; mastodon.social is the largest, so its list is the broadest signal. Its API caps the
+// list at 20.
+const MASTODON_SERVER = 'mastodon.social';
+const MASTODON_MAX = 20;
+
+async function fetchMastodonLinks(limit) {
+  const res = await get(`https://${MASTODON_SERVER}/api/v1/trends/links?limit=${Math.min(limit, MASTODON_MAX)}`);
+  if (!res.ok) throw new Error(`Mastodon trends: HTTP ${res.status}`);
+  const body = await res.json();
+  if (!Array.isArray(body)) throw new Error('Mastodon trends: unexpected response shape');
+  return parseMastodonLinks(body, limit);
+}
+
+// history is one entry per day, newest first, with counts as strings. Today plus yesterday is the
+// window Mastodon's own trend pages count over. published_at is the article's date, and may be missing.
+// Plain-http links are dropped: the ticker only opens https (see the 'open' handler in main.js).
+function parseMastodonLinks(links, limit) {
+  return links
+    .filter((l) => typeof l.url === 'string' && /^https:\/\//.test(l.url) && l.title)
+    .slice(0, limit)
+    .map((l, i) => {
+      const posted = Date.parse(l.published_at);
+      return {
+        id: `mastodon:${l.url}`,
+        kind: 'mastodon',
+        source: 'Mastodon',
+        title: decodeEntities(String(l.title)).trim(),
+        url: l.url,
+        domain: new URL(l.url).hostname.replace(/^www\./, ''),
+        rank: i + 1,
+        postedAt: Number.isFinite(posted) ? posted : null,
+        replies: null,
+        posts: asArray(l.history).slice(0, 2).reduce((n, d) => n + Number(d.uses), 0),
+      };
+    });
+}
+
 // lastModified lets 4chan answer 304; its API rules ask clients to send If-Modified-Since.
 async function fetchBoard(board, limit, cached) {
   const headers = cached?.lastModified ? { 'If-Modified-Since': cached.lastModified } : {};
@@ -297,6 +379,10 @@ module.exports = {
   GEO,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  fetchHackerNews,
+  parseHnStories,
+  fetchMastodonLinks,
+  parseMastodonLinks,
   fetchBoard,
   rankThreads,
   interleave,

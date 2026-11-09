@@ -21,6 +21,7 @@ let total = 0; // sum of item sizes along the axis, each measured once at append
 const sizes = [];
 const ids = []; // id of each item on the track, parallel to sizes
 let holdUntil = 0;
+let travelled = 0; // px scrolled since load; only read by snap, to measure the real speed
 
 let control = {
   paused: false,
@@ -60,13 +61,28 @@ function compact(n) {
 
 function metaText(it) {
   if (it.kind === 'reddit') return `${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
+  if (it.kind === 'hn') return `${it.points} points  ${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'youtube') return `${it.views != null ? `${compact(it.views)} views  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'gtrends') return `${it.searches ? `${it.searches} searches  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'bluesky') return `${it.posts != null ? `${compact(it.posts)} posts  ` : ''}${ago(it.postedAt)}`;
+  if (it.kind === 'mastodon') {
+    // Some link cards carry no publish date; then there's no age to show.
+    return `${compact(it.posts)} posts  ${it.domain}${it.postedAt != null ? `  ${ago(it.postedAt)}` : ''}`;
+  }
   return `${it.replies} replies  ${ago(it.postedAt)}`;
 }
 
-const TAG_CLASS = { reddit: 'reddit', '4chan': 'chan', youtube: 'youtube', gtrends: 'trend', bluesky: 'trend' };
+// Four chip colors per theme (DESIGN.md), grouped by kind of source: HN is a vote-ranked link
+// site like Reddit, and Mastodon's trending links sit with the other trends.
+const TAG_CLASS = {
+  reddit: 'reddit',
+  hn: 'reddit',
+  '4chan': 'chan',
+  youtube: 'youtube',
+  gtrends: 'trend',
+  bluesky: 'trend',
+  mastodon: 'trend',
+};
 
 function makeItem(it) {
   const a = document.createElement('a');
@@ -142,11 +158,14 @@ function dropPassed() {
 function advance(dt, now) {
   if (control.paused || hovering) return;
   if (!stepped) {
-    offset -= (axis === 'x' ? control.crawlPxS : control.rollPxS) * dt;
+    const px = (axis === 'x' ? control.crawlPxS : control.rollPxS) * dt;
+    offset -= px;
+    travelled += px;
     return;
   }
   if (now < holdUntil || !sizes.length) return;
   offset -= control.stepPxS * dt;
+  travelled += control.stepPxS * dt;
   if (offset <= -sizes[0]) {
     // Land exactly on the boundary so the next headline sits square in the row while it holds.
     offset = -sizes[0];
@@ -275,6 +294,7 @@ window.tickerDebug = () => ({
   firstOnTrack: ids.slice(0, 3),
   onTrack: sizes.length,
   offset: Math.round(offset),
+  travelled,
   total,
   view: viewSize(),
   firstSize: sizes[0] ?? null,

@@ -17,6 +17,8 @@ const {
   GEO,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  fetchMastodonLinks,
+  fetchHackerNews,
 } = require('./feeds');
 const THEMES = require('./themes');
 
@@ -30,12 +32,16 @@ const TRENDS_EVERY_MS = 10 * 60_000;
 // Channel feeds only change when a video is posted; news channels post a few times an hour at most.
 const YOUTUBE_EVERY_MS = 10 * 60_000;
 const YOUTUBE_GAP_MS = 1_000;
+// HN's front page reorders continuously as votes come in; one refresh is 1 + perSource small requests.
+const HN_EVERY_MS = 5 * 60_000;
 // Roll speeds are far below crawl speeds: wrapped multi-line headlines need reading time.
 // holdMs is how long each headline sits in a one-row roll before the next moves up.
+// Each step is about 1.6× the one before; super fast is for skimming tags, not reading every headline.
 const SPEEDS = {
-  slow: { crawlPxS: 45, rollPxS: 12, holdMs: 6000 },
-  normal: { crawlPxS: 70, rollPxS: 20, holdMs: 4000 },
-  fast: { crawlPxS: 110, rollPxS: 32, holdMs: 2500 },
+  slow: { label: 'Slow', crawlPxS: 45, rollPxS: 12, holdMs: 6000 },
+  normal: { label: 'Normal', crawlPxS: 70, rollPxS: 20, holdMs: 4000 },
+  fast: { label: 'Fast', crawlPxS: 110, rollPxS: 32, holdMs: 2500 },
+  superfast: { label: 'Super fast', crawlPxS: 175, rollPxS: 50, holdMs: 1600 },
 };
 const STEP_PX_S = 90; // one-row roll: a 32 px row moves into place in about a third of a second
 
@@ -57,7 +63,8 @@ const DEFAULTS = {
     { handle: '@Reuters', id: 'UChqUTb7kYRX8-EiaN3XFrSQ', title: 'Reuters' },
     { handle: '@AssociatedPress', id: 'UC52X5wxOL_s5yw0dQk7NtgA', title: 'Associated Press' },
   ],
-  trends: { google: true, geo: 'US', bluesky: true },
+  hackerNews: true,
+  trends: { google: true, geo: 'US', bluesky: true, mastodon: true },
   perSource: 10,
   speed: 'normal',
   theme: 'newsroom',
@@ -116,7 +123,7 @@ function saveConfig() {
 function saveCache() {
   const chan = {};
   for (const [b, c] of Object.entries(cache.chan)) chan[b] = { items: c.items, fetchedAt: c.fetchedAt };
-  fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, youtube: cache.youtube, trends: cache.trends, chan }));
+  fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, hn: cache.hn, youtube: cache.youtube, trends: cache.trends, chan }));
 }
 
 // ---- What you've already seen. The renderer reports each headline as it comes on screen; that
@@ -168,6 +175,7 @@ function staleSources() {
   if (config.subreddits.length) {
     groups.push({ label: 'Reddit', at: Math.max(0, ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0)) });
   }
+  if (config.hackerNews) groups.push({ label: 'Hacker News', at: cache.hn?.fetchedAt ?? 0 });
   for (const c of config.youtube) groups.push({ label: c.title, at: cache.youtube[c.id]?.fetchedAt ?? 0 });
   for (const k of trendKeys()) groups.push({ label: TREND_LABELS[k], at: cache.trends[k]?.fetchedAt ?? 0 });
   for (const b of config.boards) groups.push({ label: `/${b}/`, at: cache.chan[b]?.fetchedAt ?? 0 });
@@ -179,20 +187,24 @@ function staleSources() {
 }
 
 function publish({ restart = false } = {}) {
+  const hn = config.hackerNews ? [cache.hn] : [];
   const lists = [
     ...config.subreddits.map((s) => cache.reddit[s]?.items ?? []),
+    ...hn.map((c) => c?.items ?? []),
     ...config.youtube.map((c) => cache.youtube[c.id]?.items ?? []),
     ...trendKeys().map((k) => cache.trends[k]?.items ?? []),
     ...config.boards.map((b) => cache.chan[b]?.items ?? []),
   ].map(orderBySeen);
   const fetched = [
     ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0),
+    ...hn.map((c) => c?.fetchedAt ?? 0),
     ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
     ...trendKeys().map((k) => cache.trends[k]?.fetchedAt ?? 0),
     ...config.boards.map((b) => cache.chan[b]?.fetchedAt ?? 0),
   ];
   const waiting = [
     ...config.subreddits.filter((s) => !cache.reddit[s]).map((s) => `r/${s}`),
+    ...hn.filter((c) => !c).map(() => 'Hacker News'),
     ...config.youtube.filter((c) => !cache.youtube[c.id]).map((c) => c.title),
     ...trendKeys().filter((k) => !cache.trends[k]).map((k) => TREND_LABELS[k]),
     ...config.boards.filter((b) => !cache.chan[b]).map((b) => `/${b}/`),
@@ -300,7 +312,17 @@ function trendKeys() {
     TREND_LABELS.bluesky = 'Bluesky trending';
     keys.push('bluesky');
   }
+  if (config.trends.mastodon) {
+    TREND_LABELS.mastodon = 'Mastodon trending';
+    keys.push('mastodon');
+  }
   return keys;
+}
+
+function fetchTrend(key) {
+  if (key === 'bluesky') return fetchBlueskyTrends(config.perSource);
+  if (key === 'mastodon') return fetchMastodonLinks(config.perSource);
+  return fetchGoogleTrends(config.trends.geo, config.perSource);
 }
 
 // Refresh now: everything except Reddit fetches immediately; Reddit goes as soon as its
@@ -308,8 +330,23 @@ function trendKeys() {
 async function refreshNow() {
   combinedNext = true;
   scheduleReddit(lastRedditAt + REDDIT_GAP_MS - Date.now());
-  await Promise.all([youtubeTick(), trendsTick(), chanTick()]);
+  await Promise.all([hnTick(), youtubeTick(), trendsTick(), chanTick()]);
   publish({ restart: true });
+}
+
+let hnTimer = null;
+async function hnTick() {
+  clearTimeout(hnTimer);
+  if (config.hackerNews) {
+    try {
+      cache.hn = { items: await deadline(fetchHackerNews(config.perSource), 'Hacker News'), fetchedAt: Date.now() };
+      errors.delete('Hacker News');
+    } catch (e) {
+      errors.set('Hacker News', e.message);
+    }
+    publish();
+  }
+  hnTimer = setTimeout(hnTick, HN_EVERY_MS);
 }
 
 let trendsTimer = null;
@@ -317,9 +354,7 @@ async function trendsTick() {
   clearTimeout(trendsTimer);
   for (const k of trendKeys()) {
     try {
-      const items = k === 'bluesky'
-        ? await deadline(fetchBlueskyTrends(config.perSource), TREND_LABELS[k])
-        : await deadline(fetchGoogleTrends(config.trends.geo, config.perSource), TREND_LABELS[k]);
+      const items = await deadline(fetchTrend(k), TREND_LABELS[k]);
       cache.trends[k] = { items, fetchedAt: Date.now() };
       errors.delete(TREND_LABELS[k]);
     } catch (e) {
@@ -404,13 +439,16 @@ function effectiveDirection() {
 }
 
 function sendControl() {
+  const { crawlPxS, rollPxS, holdMs } = SPEEDS[config.speed];
   ticker?.webContents.send('control', {
     paused,
     theme: config.theme,
     formFactor: config.formFactor,
     direction: effectiveDirection(),
     stepPxS: STEP_PX_S,
-    ...SPEEDS[config.speed],
+    crawlPxS,
+    rollPxS,
+    holdMs,
   });
 }
 
@@ -446,9 +484,13 @@ function createTicker() {
 
 function openSources() {
   if (sourcesWin) return sourcesWin.focus();
+  // Sized to the form's content (729 px with every field, measured by npm run snap, which flags
+  // an overflow). On a screen shorter than that the form scrolls.
+  const wa = screen.getPrimaryDisplay().workArea;
   sourcesWin = new BrowserWindow({
     width: 440,
-    height: 640,
+    height: Math.min(760, wa.height),
+    useContentSize: true,
     resizable: false,
     title: 'Ticker sources',
     autoHideMenuBar: true,
@@ -539,7 +581,7 @@ function buildMenu() {
     { label: 'Position', submenu: positionMenu() },
     {
       label: 'Speed',
-      submenu: Object.keys(SPEEDS).map((s) => radio('speed', s, s[0].toUpperCase() + s.slice(1))),
+      submenu: Object.entries(SPEEDS).map(([id, s]) => radio('speed', id, s.label)),
     },
     { type: 'separator' },
     { label: 'Refresh now', click: () => refreshNow() },
@@ -586,6 +628,7 @@ function parseNames(text, pattern, strip) {
 
 ipcMain.handle('sources:get', () => ({
   subreddits: config.subreddits,
+  hackerNews: config.hackerNews,
   youtube: config.youtube.map((c) => c.handle ?? c.id),
   trends: config.trends,
   boards: config.boards,
@@ -626,14 +669,20 @@ ipcMain.handle('sources:save', async (_e, input) => {
   const channels = await resolveChannels(input.youtube ?? '');
   problems.push(...channels.problems);
   const geo = String(input.trends?.geo ?? '').trim().toUpperCase();
-  const trends = { google: Boolean(input.trends?.google), geo, bluesky: Boolean(input.trends?.bluesky) };
+  const trends = {
+    google: Boolean(input.trends?.google),
+    geo,
+    bluesky: Boolean(input.trends?.bluesky),
+    mastodon: Boolean(input.trends?.mastodon),
+  };
+  const hackerNews = Boolean(input.hackerNews);
   if (!GEO.test(geo)) problems.push('Country must be a two-letter code, like US or GB');
-  const anyTrend = trends.google || trends.bluesky;
-  if (subs.ok.length + boards.ok.length + channels.ok.length === 0 && !anyTrend) problems.push('Add at least one source');
+  const anyToggle = trends.google || trends.bluesky || trends.mastodon || hackerNews;
+  if (subs.ok.length + boards.ok.length + channels.ok.length === 0 && !anyToggle) problems.push('Add at least one source');
   if (problems.length) return { ok: false, problems };
 
   const perSourceChanged = perSource !== config.perSource;
-  Object.assign(config, { subreddits: subs.ok, youtube: channels.ok, trends, boards: boards.ok, perSource });
+  Object.assign(config, { subreddits: subs.ok, hackerNews, youtube: channels.ok, trends, boards: boards.ok, perSource });
   saveConfig();
   [...errors.keys()]
     .filter((k) => !config.subreddits.some((s) => k === `r/${s}`) && !config.boards.some((b) => k === `/${b}/`))
@@ -646,6 +695,7 @@ ipcMain.handle('sources:save', async (_e, input) => {
     for (const s of config.subreddits) if (cache.reddit[s]) mergeReddit(s);
   }
   publish();
+  hnTick();
   chanTick();
   youtubeTick();
   trendsTick();
@@ -721,7 +771,7 @@ async function capture(crop) {
   return img.crop({ x: crop.fromRight ? width - w : 0, y: 0, width: w, height: Math.min(height, crop.h) });
 }
 
-// npm run snap [-- --form=widget --dir=roll --theme=phosphor --only=youtube,bluesky --sheet]
+// npm run snap [-- --form=widget --dir=roll --theme=phosphor --speed=superfast --only=youtube,bluesky --sheet]
 // --sheet captures every theme into one image; without it, one capture plus a sources-window check.
 async function runSnap() {
   const started = Date.now();
@@ -752,11 +802,20 @@ async function runSnap() {
   fs.writeFileSync(snapPath, (await capture({ w: 99999, h: 99999 })).toPNG());
   console.log(`snap: ${snapPath}`);
   console.log(`renderer: ${JSON.stringify(await ticker.webContents.executeJavaScript('window.tickerDebug()'))}`);
+  // Measured in the renderer over 2 s, so it shows the speed setting actually reached the scroll.
+  const pxS = await ticker.webContents.executeJavaScript(`new Promise((r) => {
+    const a = window.tickerDebug().travelled, t = performance.now();
+    setTimeout(() => r((window.tickerDebug().travelled - a) / ((performance.now() - t) / 1000)), 2000);
+  })`);
+  const s = SPEEDS[config.speed];
+  const expected = effectiveDirection() === 'crawl' ? s.crawlPxS : oneRow ? 'stepped, holds' : s.rollPxS;
+  console.log(`scroll: ${Math.round(pxS)} px/s at ${config.speed} (expected ${expected})`);
   // Refresh now: every non-Reddit source refetches, and the crawl restarts its pass.
   const before = Date.now();
   await refreshNow();
   await sleep(500);
   const refreshed = [
+    ...(config.hackerNews ? [cache.hn?.fetchedAt ?? 0] : []),
     ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
     ...trendKeys().map((k) => cache.trends[k]?.fetchedAt ?? 0),
     ...config.boards.map((b) => cache.chan[b]?.fetchedAt ?? 0),
@@ -773,6 +832,12 @@ async function runSnap() {
   // Sources window: load it and submit invalid input, which must be rejected without touching config.
   openSources();
   await new Promise((r) => sourcesWin.webContents.once('did-finish-load', r));
+  // The window isn't resizable, so every field must fit without scrolling.
+  const fit = await sourcesWin.webContents.executeJavaScript(
+    // The body, not scrollHeight: scrollHeight never reads less than the window, hiding the spare room.
+    '({ content: Math.ceil(document.body.getBoundingClientRect().height), window: innerHeight })',
+  );
+  console.log(`sources form: ${fit.content}px in a ${fit.window}px window${fit.content > fit.window ? ' (OVERFLOWS)' : ''}`);
   const rejected = await sourcesWin.webContents.executeJavaScript(
     `window.ticker.getSources().then((c) => window.ticker.saveSources({ subreddits: 'r/ok_sub not-a-sub!', youtube: 'Reuters @AssociatedPress', boards: '/g/ toolong', perSource: 99 }).then((res) => ({ loaded: c, res })))`,
   );
@@ -805,6 +870,7 @@ function applySnapOverrides() {
   if (FORM_FACTORS[argVal('form')]) config.formFactor = argVal('form');
   if (['crawl', 'roll'].includes(argVal('dir'))) config.direction = argVal('dir');
   if (THEMES.some((t) => t.id === argVal('theme'))) config.theme = argVal('theme');
+  if (SPEEDS[argVal('speed')]) config.speed = argVal('speed');
 }
 
 // Snap runs skip the lock so they work while your everyday ticker is running.
@@ -834,6 +900,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     screen.on('display-added', placeTicker);
     screen.on('display-removed', placeTicker);
     redditTick();
+    hnTick();
     chanTick();
     youtubeTick();
     trendsTick();

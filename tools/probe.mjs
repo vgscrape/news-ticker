@@ -16,6 +16,10 @@ const {
   fetchYoutube,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  fetchHackerNews,
+  parseHnStories,
+  fetchMastodonLinks,
+  parseMastodonLinks,
   fetchBoard,
   rankThreads,
   interleave,
@@ -29,7 +33,9 @@ function checkItem(it) {
   assert.ok(it.title && typeof it.title === 'string', `title missing on ${it.id}`);
   assert.ok(!/<[a-z]/i.test(it.title), `html left in title: ${it.title}`);
   assert.ok(/^https:\/\//.test(it.url), `bad url ${it.url}`);
-  assert.ok(Number.isFinite(it.postedAt), `bad postedAt on ${it.id}`);
+  // Mastodon link cards may have no publish date; every other source always has a time.
+  const undated = it.kind === 'mastodon' && it.postedAt === null;
+  assert.ok(undated || Number.isFinite(it.postedAt), `bad postedAt on ${it.id}`);
 }
 
 // Offline checks first, so a network failure still tells us the parsers are right.
@@ -61,6 +67,33 @@ assert.deepEqual(parseYoutubeRef(UC), { id: UC });
 assert.deepEqual(parseYoutubeRef(`youtube.com/channel/${UC}?si=x`), { id: UC });
 assert.equal(parseYoutubeRef('Reuters'), null);
 assert.equal(parseYoutubeRef('https://example.com/@Reuters'), null);
+// HN: job ads, dead and missing (null) items are dropped and ranks close up; a text post or a
+// link back to HN itself shows no domain; the ticker opens the discussion page either way.
+const hn = parseHnStories([
+  { id: 1, type: 'story', title: 'Q&A with a <tag>', url: 'https://www.example.com/a', score: 50, descendants: 7, time: 1_800_000_000 },
+  { id: 2, type: 'job', title: 'X (YC S23) is hiring', url: 'https://www.ycombinator.com/jobs', score: 1, time: 1_800_000_000 },
+  null,
+  { id: 3, type: 'story', title: 'dead', dead: true, score: 1, time: 1_800_000_000 },
+  { id: 4, type: 'story', title: 'Ask HN: anything?', score: 9, time: 1_800_000_000 },
+  { id: 5, type: 'story', title: 'Going back two years on HN', url: 'https://news.ycombinator.com/item?id=9', score: 3, descendants: 0, time: 1_800_000_000 },
+], 10);
+assert.deepEqual(hn.map((i) => [i.rank, i.title, i.domain, i.replies]), [
+  [1, 'Q&A with a <tag>', 'example.com', 7],
+  [2, 'Ask HN: anything?', null, 0],
+  [3, 'Going back two years on HN', null, 0],
+]);
+assert.equal(hn[0].url, 'https://news.ycombinator.com/item?id=1');
+// Mastodon: posts are today + yesterday (counts arrive as strings), entities decoded, no date kept as null.
+const day = (uses) => ({ day: '0', accounts: uses, uses });
+const masto = parseMastodonLinks([
+  { url: 'https://www.example.org/x', title: 'Rock &amp; roll', published_at: '2026-11-09T14:02:49.000Z', history: [day('120'), day('7'), day('500')] },
+  { url: 'http://insecure.example/y', title: 'plain http', published_at: null, history: [day('9')] },
+  { url: 'https://example.net/z', title: 'undated', published_at: null, history: [day('3')] },
+], 10);
+assert.deepEqual(masto.map((i) => [i.title, i.posts, i.domain, i.postedAt]), [
+  ['Rock & roll', 127, 'example.org', Date.parse('2026-11-09T14:02:49.000Z')],
+  ['undated', 3, 'example.net', null],
+]);
 console.log('offline checks ok');
 
 // Reddit allows one anonymous RSS request a minute, so back-to-back probes (or a running ticker
@@ -109,6 +142,19 @@ assert.ok(bsky.length > 0, 'Bluesky returned no rising trends');
 bsky.forEach(checkItem);
 console.log(`Bluesky: ${bsky.length} trends`);
 for (const it of bsky.slice(0, 3)) console.log(`  ${it.posts} posts  ${it.title}  -> ${it.context?.slice(0, 60)}`);
+
+const hnLive = await fetchHackerNews(10);
+assert.equal(hnLive.length, 10, `Hacker News returned ${hnLive.length} of 10 stories`);
+hnLive.forEach(checkItem);
+assert.ok(hnLive.every((it) => Number.isFinite(it.points)), 'HN story without points');
+console.log(`Hacker News: ${hnLive.length} stories`);
+for (const it of hnLive.slice(0, 3)) console.log(`  #${it.rank} ${it.points}pts ${it.replies}c ${it.title.slice(0, 70)}  [${it.domain ?? 'self'}]`);
+
+const mastoLive = await fetchMastodonLinks(10);
+assert.ok(mastoLive.length > 0, 'Mastodon returned no trending links');
+mastoLive.forEach(checkItem);
+console.log(`Mastodon: ${mastoLive.length} links, ${mastoLive.filter((it) => it.postedAt === null).length} undated`);
+for (const it of mastoLive.slice(0, 3)) console.log(`  ${it.posts} posts  ${it.title.slice(0, 70)}  [${it.domain}]`);
 
 await new Promise((res) => setTimeout(res, 1100)); // 4chan asks for >= 1 s between requests
 const b = await fetchBoard(board, 10, null);

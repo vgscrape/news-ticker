@@ -14,6 +14,9 @@
     <p class="hint">Reddit allows one anonymous request a minute. The ticker alternates one combined request
       for all subreddits with a top-up for a quieter one, so each refreshes about every 2½ minutes.</p>
 
+    <label class="check solo"><input id="hackerNews" type="checkbox">
+      <span class="tag reddit">Hacker News</span> Front page, in HN's own order</label>
+
     <label for="youtube"><span class="tag youtube">YouTube</span> Channels, newest uploads with view counts</label>
     <textarea id="youtube" rows="2" spellcheck="false"></textarea>
     <p class="hint">An @handle or a channel link. New channels are looked up when you save.</p>
@@ -23,6 +26,7 @@
       <label class="check"><input id="google" type="checkbox"> Google Trends, rising searches in
         <input id="geo" type="text" maxlength="2" size="2" spellcheck="false" aria-label="Country code"></label>
       <label class="check"><input id="bluesky" type="checkbox"> Bluesky trending topics</label>
+      <label class="check"><input id="mastodon" type="checkbox"> Mastodon trending news links (mastodon.social)</label>
     </fieldset>
 
     <label for="boards"><span class="tag chan">4chan</span> Boards, threads with the most replies per hour</label>
