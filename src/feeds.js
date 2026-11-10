@@ -315,6 +315,129 @@ function parseMastodonLinks(links, limit) {
     });
 }
 
+// ---- News sites: outlets' own RSS or Atom feeds. The named ones were checked on 10 Nov 2026: each
+// had a headline under 2 hours old (ProPublica: 8 h) and its first article opened as reader-view
+// text. CNN's RSS is left out (newest item about 3½ years old) and AP has no public feed.
+const OUTLETS = {
+  bbc: { title: 'BBC News', url: 'https://feeds.bbci.co.uk/news/rss.xml' },
+  'bbc-world': { title: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+  'guardian-world': { title: 'Guardian World', url: 'https://www.theguardian.com/world/rss' },
+  'guardian-us': { title: 'Guardian US', url: 'https://www.theguardian.com/us-news/rss' },
+  nyt: { title: 'New York Times', url: 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml' },
+  // Ranked by today's readers, not by date, so its articles' own ages don't matter: on 10 Nov 2026,
+  // 7 of its 8 were over 2 days old and would have been dropped by the age cutoff below.
+  'nyt-most-viewed': { title: 'NYT Most Viewed', url: 'https://rss.nytimes.com/services/xml/rss/nyt/MostViewed.xml', byViews: true },
+  abc: { title: 'ABC News', url: 'https://abcnews.go.com/abcnews/topstories' },
+  cbs: { title: 'CBS News', url: 'https://www.cbsnews.com/latest/rss/main' },
+  npr: { title: 'NPR', url: 'https://feeds.npr.org/1001/rss.xml' },
+  aljazeera: { title: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
+  politico: { title: 'Politico', url: 'https://rss.politico.com/politics-news.xml' },
+  nbc: { title: 'NBC News', url: 'https://feeds.nbcnews.com/nbcnews/public/news' },
+  techmeme: { title: 'Techmeme', url: 'https://www.techmeme.com/feed.xml' },
+  verge: { title: 'The Verge', url: 'https://www.theverge.com/rss/index.xml' },
+  ars: { title: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+  propublica: { title: 'ProPublica', url: 'https://www.propublica.org/feeds/propublica/main' },
+};
+
+// Feed order is kept, not re-sorted by time: BBC, NYT, ABC and the Guardian list stories in their
+// own editorial order (checked 10 Nov 2026), which says more about importance than publish time.
+// Some feeds keep days-old stories near the top (the Guardian's world feed had 15 of 45 over 2 days
+// old), so those are dropped: 2 days is also how long the ticker remembers what you've seen.
+const OUTLET_MAX_AGE_MS = 48 * 3600_000;
+
+// Accepts a name from OUTLETS or an http(s) feed link. Returns {key} | {url} | null.
+function parseOutletRef(raw) {
+  const s = String(raw).trim();
+  if (OUTLETS[s.toLowerCase()]) return { key: s.toLowerCase() };
+  if (!URL.canParse(s)) return null;
+  const u = new URL(s);
+  return u.protocol === 'https:' || u.protocol === 'http:' ? { url: u.href } : null;
+}
+
+const textOf = (v) => String((typeof v === 'object' && v !== null ? v['#text'] : v) ?? '');
+
+// RSS 2.0, Atom and RSS 1.0 (RDF) name the same parts differently.
+function feedDoc(text) {
+  const doc = xml.parse(text);
+  if (doc.rss) {
+    return {
+      title: textOf(doc.rss.channel?.title),
+      entries: asArray(doc.rss.channel?.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i.pubDate ?? i['dc:date'] })),
+    };
+  }
+  if (doc.feed) {
+    return {
+      title: textOf(doc.feed.title),
+      entries: asArray(doc.feed.entry).map((e) => {
+        const links = asArray(e.link);
+        const link = (links.find((l) => !l.rel || l.rel === 'alternate') ?? links[0])?.href;
+        return { title: textOf(e.title), link: String(link ?? ''), date: e.published ?? e.updated };
+      }),
+    };
+  }
+  if (doc['rdf:RDF']) {
+    const rdf = doc['rdf:RDF'];
+    return {
+      title: textOf(rdf.channel?.title),
+      entries: asArray(rdf.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i['dc:date'] })),
+    };
+  }
+  throw new Error('not an RSS or Atom feed');
+}
+
+async function getFeed(url, label) {
+  const res = await get(url);
+  if (!res.ok) throw new Error(`${label}: HTTP ${res.status}`);
+  try {
+    return feedDoc(await res.text());
+  } catch (e) {
+    throw new Error(`${label}: ${e.message}`);
+  }
+}
+
+// A named outlet needs no lookup. A pasted link is fetched once, to check it is a feed with
+// headlines and to take its name for the tag.
+async function resolveOutlet(ref) {
+  if (ref.key) return { key: ref.key, ...OUTLETS[ref.key] };
+  const feed = await getFeed(ref.url, ref.url);
+  if (feed.entries.length === 0) throw new Error(`${ref.url}: the feed has no headlines`);
+  const title = decodeEntities(feed.title).replace(/\s+/g, ' ').trim() || new URL(ref.url).hostname.replace(/^www\./, '');
+  return { key: null, url: ref.url, title };
+}
+
+async function fetchOutlet(outlet, limit) {
+  return parseOutletFeed((await getFeed(outlet.url, outlet.title)).entries, outlet, limit, Date.now());
+}
+
+// Links must be https because that is all the ticker opens (see the 'open' handler in main.js).
+// Exact repeats are dropped: NBC's feed listed one headline twice on 10 Nov 2026.
+function parseOutletFeed(entries, outlet, limit, now) {
+  const seen = new Set();
+  const items = [];
+  for (const e of entries) {
+    const title = decodeEntities(e.title).replace(/\s+/g, ' ').trim();
+    const posted = Date.parse(e.date);
+    const key = title.toLowerCase();
+    if (!title || !/^https:\/\//.test(e.link) || seen.has(key) || seen.has(e.link)) continue;
+    if (!outlet.byViews && Number.isFinite(posted) && now - posted > OUTLET_MAX_AGE_MS) continue;
+    seen.add(key);
+    seen.add(e.link);
+    items.push({
+      id: `outlet:${e.link}`,
+      kind: 'outlet',
+      source: outlet.title,
+      title,
+      url: e.link,
+      domain: null,
+      rank: items.length + 1,
+      postedAt: Number.isFinite(posted) ? posted : null,
+      replies: null,
+    });
+    if (items.length === limit) break;
+  }
+  return items;
+}
+
 // lastModified lets 4chan answer 304; its API rules ask clients to send If-Modified-Since.
 async function fetchBoard(board, limit, cached) {
   const headers = cached?.lastModified ? { 'If-Modified-Since': cached.lastModified } : {};
@@ -383,6 +506,12 @@ module.exports = {
   parseHnStories,
   fetchMastodonLinks,
   parseMastodonLinks,
+  OUTLETS,
+  parseOutletRef,
+  feedDoc,
+  resolveOutlet,
+  fetchOutlet,
+  parseOutletFeed,
   fetchBoard,
   rankThreads,
   interleave,

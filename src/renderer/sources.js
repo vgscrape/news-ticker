@@ -1,6 +1,8 @@
 const form = document.getElementById('form');
 const subs = document.getElementById('subreddits');
 const youtube = document.getElementById('youtube');
+const outlets = document.getElementById('outlets');
+const knownOutlets = document.getElementById('known-outlets');
 const google = document.getElementById('google');
 const geo = document.getElementById('geo');
 const bluesky = document.getElementById('bluesky');
@@ -15,6 +17,8 @@ window.ticker.getSources().then((c) => {
   subs.value = c.subreddits.join(' ');
   hackerNews.checked = c.hackerNews;
   youtube.value = c.youtube.join(' ');
+  outlets.value = c.outlets.join(' ');
+  knownOutlets.textContent = c.knownOutlets.join(', ');
   google.checked = c.trends.google;
   geo.value = c.trends.geo;
   bluesky.checked = c.trends.bluesky;
@@ -25,14 +29,15 @@ window.ticker.getSources().then((c) => {
 
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
-  // Saving can take a few seconds: each new YouTube channel is looked up on youtube.com.
+  // Saving can take a few seconds: each new YouTube channel and pasted feed link is fetched once.
   save.disabled = true;
-  save.textContent = 'Looking up channels…';
+  save.textContent = 'Checking new channels and feeds…';
   problems.textContent = '';
   const res = await window.ticker.saveSources({
     subreddits: subs.value,
     hackerNews: hackerNews.checked,
     youtube: youtube.value,
+    outlets: outlets.value,
     trends: { google: google.checked, geo: geo.value, bluesky: bluesky.checked, mastodon: mastodon.checked },
     boards: boards.value,
     perSource: perSource.value,

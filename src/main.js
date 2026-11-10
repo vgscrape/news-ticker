@@ -19,6 +19,10 @@ const {
   fetchBlueskyTrends,
   fetchMastodonLinks,
   fetchHackerNews,
+  OUTLETS,
+  parseOutletRef,
+  resolveOutlet,
+  fetchOutlet,
 } = require('./feeds');
 const THEMES = require('./themes');
 
@@ -34,6 +38,8 @@ const YOUTUBE_EVERY_MS = 10 * 60_000;
 const YOUTUBE_GAP_MS = 1_000;
 // HN's front page reorders continuously as votes come in; one refresh is 1 + perSource small requests.
 const HN_EVERY_MS = 5 * 60_000;
+// The busiest checked feeds (BBC, NYT, ABC, the Guardian) post a new headline every few minutes.
+const OUTLETS_EVERY_MS = 10 * 60_000;
 // Roll speeds are far below crawl speeds: wrapped multi-line headlines need reading time.
 // holdMs is how long each headline sits in a one-row roll before the next moves up.
 // Each step is about 1.6× the one before; super fast is for skimming tags, not reading every headline.
@@ -64,6 +70,9 @@ const DEFAULTS = {
     { handle: '@AssociatedPress', id: 'UC52X5wxOL_s5yw0dQk7NtgA', title: 'Associated Press' },
   ],
   hackerNews: true,
+  // Two US and three international newsrooms. More than a few makes one pass of the ticker long:
+  // all 16 named outlets would roughly double it, to about 50 minutes at normal speed.
+  outlets: ['bbc', 'npr', 'abc', 'guardian-world', 'aljazeera'].map((key) => ({ key, ...OUTLETS[key] })),
   trends: { google: true, geo: 'US', bluesky: true, mastodon: true },
   perSource: 10,
   speed: 'normal',
@@ -123,7 +132,7 @@ function saveConfig() {
 function saveCache() {
   const chan = {};
   for (const [b, c] of Object.entries(cache.chan)) chan[b] = { items: c.items, fetchedAt: c.fetchedAt };
-  fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, hn: cache.hn, youtube: cache.youtube, trends: cache.trends, chan }));
+  fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, hn: cache.hn, youtube: cache.youtube, outlets: cache.outlets, trends: cache.trends, chan }));
 }
 
 // ---- What you've already seen. The renderer reports each headline as it comes on screen; that
@@ -177,6 +186,7 @@ function staleSources() {
   }
   if (config.hackerNews) groups.push({ label: 'Hacker News', at: cache.hn?.fetchedAt ?? 0 });
   for (const c of config.youtube) groups.push({ label: c.title, at: cache.youtube[c.id]?.fetchedAt ?? 0 });
+  for (const o of config.outlets) groups.push({ label: o.title, at: cache.outlets[o.url]?.fetchedAt ?? 0 });
   for (const k of trendKeys()) groups.push({ label: TREND_LABELS[k], at: cache.trends[k]?.fetchedAt ?? 0 });
   for (const b of config.boards) groups.push({ label: `/${b}/`, at: cache.chan[b]?.fetchedAt ?? 0 });
   // Never-fetched sources are reported as "waiting", not stale.
@@ -192,6 +202,7 @@ function publish({ restart = false } = {}) {
     ...config.subreddits.map((s) => cache.reddit[s]?.items ?? []),
     ...hn.map((c) => c?.items ?? []),
     ...config.youtube.map((c) => cache.youtube[c.id]?.items ?? []),
+    ...config.outlets.map((o) => cache.outlets[o.url]?.items ?? []),
     ...trendKeys().map((k) => cache.trends[k]?.items ?? []),
     ...config.boards.map((b) => cache.chan[b]?.items ?? []),
   ].map(orderBySeen);
@@ -199,6 +210,7 @@ function publish({ restart = false } = {}) {
     ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0),
     ...hn.map((c) => c?.fetchedAt ?? 0),
     ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
+    ...config.outlets.map((o) => cache.outlets[o.url]?.fetchedAt ?? 0),
     ...trendKeys().map((k) => cache.trends[k]?.fetchedAt ?? 0),
     ...config.boards.map((b) => cache.chan[b]?.fetchedAt ?? 0),
   ];
@@ -206,6 +218,7 @@ function publish({ restart = false } = {}) {
     ...config.subreddits.filter((s) => !cache.reddit[s]).map((s) => `r/${s}`),
     ...hn.filter((c) => !c).map(() => 'Hacker News'),
     ...config.youtube.filter((c) => !cache.youtube[c.id]).map((c) => c.title),
+    ...config.outlets.filter((o) => !cache.outlets[o.url]).map((o) => o.title),
     ...trendKeys().filter((k) => !cache.trends[k]).map((k) => TREND_LABELS[k]),
     ...config.boards.filter((b) => !cache.chan[b]).map((b) => `/${b}/`),
   ];
@@ -330,8 +343,24 @@ function fetchTrend(key) {
 async function refreshNow() {
   combinedNext = true;
   scheduleReddit(lastRedditAt + REDDIT_GAP_MS - Date.now());
-  await Promise.all([hnTick(), youtubeTick(), trendsTick(), chanTick()]);
+  await Promise.all([hnTick(), youtubeTick(), outletsTick(), trendsTick(), chanTick()]);
   publish({ restart: true });
+}
+
+// Each outlet is a different site, so there is no shared rate limit to space requests for.
+let outletsTimer = null;
+async function outletsTick() {
+  clearTimeout(outletsTimer);
+  for (const o of config.outlets) {
+    try {
+      cache.outlets[o.url] = { items: await deadline(fetchOutlet(o, config.perSource), o.title), fetchedAt: Date.now() };
+      errors.delete(o.title);
+    } catch (e) {
+      errors.set(o.title, e.message);
+    }
+  }
+  publish();
+  outletsTimer = setTimeout(outletsTick, OUTLETS_EVERY_MS);
 }
 
 let hnTimer = null;
@@ -484,12 +513,12 @@ function createTicker() {
 
 function openSources() {
   if (sourcesWin) return sourcesWin.focus();
-  // Sized to the form's content (729 px with every field, measured by npm run snap, which flags
+  // Sized to the form's content (907 px with every field, measured by npm run snap, which flags
   // an overflow). On a screen shorter than that the form scrolls.
   const wa = screen.getPrimaryDisplay().workArea;
   sourcesWin = new BrowserWindow({
     width: 440,
-    height: Math.min(760, wa.height),
+    height: Math.min(930, wa.height),
     useContentSize: true,
     resizable: false,
     title: 'Ticker sources',
@@ -630,6 +659,8 @@ ipcMain.handle('sources:get', () => ({
   subreddits: config.subreddits,
   hackerNews: config.hackerNews,
   youtube: config.youtube.map((c) => c.handle ?? c.id),
+  outlets: config.outlets.map((o) => o.key ?? o.url),
+  knownOutlets: Object.keys(OUTLETS),
   trends: config.trends,
   boards: config.boards,
   perSource: config.perSource,
@@ -658,6 +689,28 @@ async function resolveChannels(text) {
   return { ok, problems };
 }
 
+// Named outlets resolve with no request; pasted feed links already in the config are reused as
+// they are, and new ones are fetched once to check them and take their name.
+async function resolveOutlets(text) {
+  const ok = [];
+  const problems = [];
+  for (const raw of String(text).split(/[\s,]+/).filter(Boolean)) {
+    const ref = parseOutletRef(raw);
+    if (!ref) {
+      problems.push(`Not a news site name or feed link: ${raw}`);
+      continue;
+    }
+    const known = ref.url && config.outlets.find((o) => o.url === ref.url);
+    try {
+      const o = known ?? (await resolveOutlet(ref));
+      if (!ok.some((x) => x.url === o.url)) ok.push(o);
+    } catch (e) {
+      problems.push(`Couldn't use ${raw}: ${e.message}`);
+    }
+  }
+  return { ok, problems };
+}
+
 ipcMain.handle('sources:save', async (_e, input) => {
   const subs = parseNames(input.subreddits, SUBREDDIT_NAME, (s) => s.replace(/^\/?r\//i, '').replace(/\/$/, ''));
   const boards = parseNames(input.boards, BOARD_NAME, (s) => s.replace(/\//g, '').toLowerCase());
@@ -668,6 +721,8 @@ ipcMain.handle('sources:save', async (_e, input) => {
   if (!Number.isInteger(perSource) || perSource < 3 || perSource > 25) problems.push('Headlines per source must be 3–25');
   const channels = await resolveChannels(input.youtube ?? '');
   problems.push(...channels.problems);
+  const outlets = await resolveOutlets(input.outlets ?? '');
+  problems.push(...outlets.problems);
   const geo = String(input.trends?.geo ?? '').trim().toUpperCase();
   const trends = {
     google: Boolean(input.trends?.google),
@@ -678,11 +733,20 @@ ipcMain.handle('sources:save', async (_e, input) => {
   const hackerNews = Boolean(input.hackerNews);
   if (!GEO.test(geo)) problems.push('Country must be a two-letter code, like US or GB');
   const anyToggle = trends.google || trends.bluesky || trends.mastodon || hackerNews;
-  if (subs.ok.length + boards.ok.length + channels.ok.length === 0 && !anyToggle) problems.push('Add at least one source');
+  const listed = subs.ok.length + boards.ok.length + channels.ok.length + outlets.ok.length;
+  if (listed === 0 && !anyToggle) problems.push('Add at least one source');
   if (problems.length) return { ok: false, problems };
 
   const perSourceChanged = perSource !== config.perSource;
-  Object.assign(config, { subreddits: subs.ok, hackerNews, youtube: channels.ok, trends, boards: boards.ok, perSource });
+  Object.assign(config, {
+    subreddits: subs.ok,
+    hackerNews,
+    youtube: channels.ok,
+    outlets: outlets.ok,
+    trends,
+    boards: boards.ok,
+    perSource,
+  });
   saveConfig();
   [...errors.keys()]
     .filter((k) => !config.subreddits.some((s) => k === `r/${s}`) && !config.boards.some((b) => k === `/${b}/`))
@@ -698,6 +762,7 @@ ipcMain.handle('sources:save', async (_e, input) => {
   hnTick();
   chanTick();
   youtubeTick();
+  outletsTick();
   trendsTick();
   // The next Reddit request is the combined feed, so newly added subreddits arrive with it.
   combinedNext = true;
@@ -817,6 +882,7 @@ async function runSnap() {
   const refreshed = [
     ...(config.hackerNews ? [cache.hn?.fetchedAt ?? 0] : []),
     ...config.youtube.map((c) => cache.youtube[c.id]?.fetchedAt ?? 0),
+    ...config.outlets.map((o) => cache.outlets[o.url]?.fetchedAt ?? 0),
     ...trendKeys().map((k) => cache.trends[k]?.fetchedAt ?? 0),
     ...config.boards.map((b) => cache.chan[b]?.fetchedAt ?? 0),
   ].filter((t) => t >= before).length;
@@ -859,6 +925,8 @@ function loadConfig() {
     trends: { ...DEFAULTS.trends, ...saved.trends },
     floatPos: { ...saved.floatPos },
   };
+  // Named outlets take their address from OUTLETS, so a feed that moves is fixed for saved configs too.
+  c.outlets = c.outlets.map((o) => (o.key && OUTLETS[o.key] ? { key: o.key, ...OUTLETS[o.key] } : o));
   if (!FORM_FACTORS[c.formFactor]) c.formFactor = DEFAULTS.formFactor;
   if (!THEMES.some((t) => t.id === c.theme)) c.theme = DEFAULTS.theme;
   if (!SPEEDS[c.speed]) c.speed = DEFAULTS.speed;
@@ -881,7 +949,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     setFetch(net.fetch);
     config = loadConfig();
     if (snapPath) applySnapOverrides();
-    cache = { reddit: {}, youtube: {}, trends: {}, chan: {}, ...readJson(userFile('cache.json'), {}) };
+    cache = { reddit: {}, youtube: {}, outlets: {}, trends: {}, chan: {}, ...readJson(userFile('cache.json'), {}) };
     loadShown();
     // Snap runs read the history but never write it, like the config.
     if (!snapPath) {
@@ -903,6 +971,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     hnTick();
     chanTick();
     youtubeTick();
+    outletsTick();
     trendsTick();
     if (snapPath) runSnap();
   });

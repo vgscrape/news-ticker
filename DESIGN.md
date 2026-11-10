@@ -1,6 +1,6 @@
 # Design
 
-A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme. Newer sources join the group they belong to rather than adding a fifth color: Hacker News takes the Reddit chip (both are vote-ranked link sites, and HN's own orange is Reddit's in Newsroom), and Mastodon's trending links take the trending chip.
+A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme. Newer sources join the group they belong to rather than adding a fifth color: Hacker News takes the Reddit chip (both are vote-ranked link sites, and HN's own orange is Reddit's in Newsroom), news outlets take the YouTube chip (both are publishers: the default channels are AP and Reuters), and Mastodon's trending links take the trending chip.
 
 ## Themes
 

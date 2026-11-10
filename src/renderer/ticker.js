@@ -63,6 +63,8 @@ function metaText(it) {
   if (it.kind === 'reddit') return `${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'hn') return `${it.points} points  ${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'youtube') return `${it.views != null ? `${compact(it.views)} views  ` : ''}${ago(it.postedAt)}`;
+  // The tag already names the outlet; a feed without dates leaves no age to show.
+  if (it.kind === 'outlet') return it.postedAt != null ? ago(it.postedAt) : '';
   if (it.kind === 'gtrends') return `${it.searches ? `${it.searches} searches  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'bluesky') return `${it.posts != null ? `${compact(it.posts)} posts  ` : ''}${ago(it.postedAt)}`;
   if (it.kind === 'mastodon') {
@@ -73,12 +75,14 @@ function metaText(it) {
 }
 
 // Four chip colors per theme (DESIGN.md), grouped by kind of source: HN is a vote-ranked link
-// site like Reddit, and Mastodon's trending links sit with the other trends.
+// site like Reddit, news outlets are publishers like the AP and Reuters YouTube channels, and
+// Mastodon's trending links sit with the other trends.
 const TAG_CLASS = {
   reddit: 'reddit',
   hn: 'reddit',
   '4chan': 'chan',
   youtube: 'youtube',
+  outlet: 'youtube',
   gtrends: 'trend',
   bluesky: 'trend',
   mastodon: 'trend',

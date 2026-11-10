@@ -21,6 +21,11 @@
     <textarea id="youtube" rows="2" spellcheck="false"></textarea>
     <p class="hint">An @handle or a channel link. New channels are looked up when you save.</p>
 
+    <label for="outlets"><span class="tag youtube">News sites</span> Outlets' own headlines, in their order</label>
+    <textarea id="outlets" rows="2" spellcheck="false"></textarea>
+    <p class="hint">A name from <span id="known-outlets"></span>, or any RSS or Atom feed link.
+      Headlines older than 2 days are left out, except on most-viewed lists.</p>
+
     <fieldset>
       <legend><span class="tag trend">Trending</span> Topics people are searching and posting about</legend>
       <label class="check"><input id="google" type="checkbox"> Google Trends, rising searches in
