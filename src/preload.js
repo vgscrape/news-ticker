@@ -4,8 +4,17 @@ contextBridge.exposeInMainWorld('ticker', {
   onFeed: (fn) => ipcRenderer.on('feed', (_e, payload) => fn(payload)),
   onControl: (fn) => ipcRenderer.on('control', (_e, payload) => fn(payload)),
   open: (url) => ipcRenderer.send('open', url),
-  menu: () => ipcRenderer.send('menu'),
+  menu: (id) => ipcRenderer.send('menu', id),
+  onDismiss: (fn) => ipcRenderer.on('dismiss', (_e, id) => fn(id)),
   shown: (id) => ipcRenderer.send('shown', id),
+  // Hover panel: the ticker reports the headline under the mouse and a finished dwell; the panel
+  // draws what main sends and reports the mouse entering or leaving it.
+  over: (id) => ipcRenderer.send('preview:over', id),
+  dwell: (id, rect) => ipcRenderer.send('preview:dwell', id, rect),
+  onPreviewOpen: (fn) => ipcRenderer.on('preview:open', (_e, id) => fn(id)),
+  onPreview: (fn) => ipcRenderer.on('preview', (_e, payload) => fn(payload)),
+  drawn: (id) => ipcRenderer.send('preview:drawn', id),
+  overPanel: (inside) => ipcRenderer.send('preview:over-panel', inside),
   dragStart: () => ipcRenderer.send('drag:start'),
   dragMove: (dx, dy) => ipcRenderer.send('drag:move', dx, dy),
   dragEnd: () => ipcRenderer.send('drag:end'),

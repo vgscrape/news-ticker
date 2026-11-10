@@ -23,8 +23,9 @@
 
     <label for="outlets"><span class="tag youtube">News sites</span> Outlets' own headlines, in their order</label>
     <textarea id="outlets" rows="2" spellcheck="false"></textarea>
-    <p class="hint">A name from <span id="known-outlets"></span>, or any RSS or Atom feed link.
-      Headlines older than 2 days are left out, except on most-viewed lists.</p>
+    <p class="hint">A name from the lists below, or any RSS or Atom feed link.
+      Like every source, headlines over a day old are left out, except on most-viewed lists.</p>
+    <dl id="known-outlets" class="hint"></dl>
 
     <fieldset>
       <legend><span class="tag trend">Trending</span> Topics people are searching and posting about</legend>
@@ -32,6 +33,10 @@
         <input id="geo" type="text" maxlength="2" size="2" spellcheck="false" aria-label="Country code"></label>
       <label class="check"><input id="bluesky" type="checkbox"> Bluesky trending topics</label>
       <label class="check"><input id="mastodon" type="checkbox"> Mastodon trending news links (mastodon.social)</label>
+      <label class="check"><input id="x" type="checkbox"> X trends for the country above (US, GB or JP; others get worldwide)</label>
+      <input id="xToken" type="password" autocomplete="off" spellcheck="false" aria-label="X API Bearer Token">
+      <p class="hint">Needs the Bearer Token of your own X developer app (console.x.com). X bills it 1¢ a request;
+        the ticker asks every 30 minutes while it runs, about 2¢ an hour. Kept encrypted for your Windows account.</p>
     </fieldset>
 
     <label for="boards"><span class="tag chan">4chan</span> Boards, threads with the most replies per hour</label>

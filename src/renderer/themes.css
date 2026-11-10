@@ -1,6 +1,12 @@
 /* Ten looks, each taken from a real ticker or news surface. Every theme sets the same variables;
    ticker.css only reads them. :root is Newsroom so the sources window and a missing
    data-theme both fall back to it. Theme ids must match src/themes.js. */
+/* The 400 weights are for the hover panel's article text; the ticker sets everything heavier.
+   A face is only read from disk once something on screen uses it. */
+@import url("../../node_modules/@fontsource/archivo-narrow/latin-400.css");
+@import url("../../node_modules/@fontsource/ibm-plex-mono/latin-400.css");
+@import url("../../node_modules/@fontsource/newsreader/latin-400.css");
+@import url("../../node_modules/@fontsource/overpass/latin-400.css");
 @import url("../../node_modules/@fontsource/archivo-narrow/latin-600.css");
 @import url("../../node_modules/@fontsource/archivo-narrow/latin-700.css");
 @import url("../../node_modules/@fontsource/vt323/latin-400.css");

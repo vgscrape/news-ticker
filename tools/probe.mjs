@@ -16,6 +16,9 @@ const {
   fetchYoutube,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  xLabel,
+  fetchXTrends,
+  parseXTrends,
   fetchHackerNews,
   parseHnStories,
   fetchMastodonLinks,
@@ -29,8 +32,11 @@ const {
   fetchBoard,
   rankThreads,
   interleave,
+  mix,
   stripHtml,
+  get,
 } = require('../src/feeds.js');
+const { articleBlocks, fetchArticle, fetchHnComments, fetchBlueskyPosts, previewRequests, previewView } = require('../src/preview.js');
 
 const sub = process.argv[2] ?? 'worldnews';
 const board = process.argv[3] ?? 'news';
@@ -39,22 +45,59 @@ function checkItem(it) {
   assert.ok(it.title && typeof it.title === 'string', `title missing on ${it.id}`);
   assert.ok(!/<[a-z]/i.test(it.title), `html left in title: ${it.title}`);
   assert.ok(/^https:\/\//.test(it.url), `bad url ${it.url}`);
-  // Mastodon link cards and outlet feeds may have no dates; every other source always has a time.
-  const undated = (it.kind === 'mastodon' || it.kind === 'outlet') && it.postedAt === null;
+  // Mastodon link cards and outlet feeds may have no dates, and X trends never do; every other
+  // source always has a time.
+  const undated = (it.kind === 'mastodon' || it.kind === 'outlet' || it.kind === 'x') && it.postedAt === null;
   assert.ok(undated || Number.isFinite(it.postedAt), `bad postedAt on ${it.id}`);
 }
 
 // Offline checks first, so a network failure still tells us the parsers are right.
 assert.equal(stripHtml('Joe&#039;s <b>post</b><br>line<wbr>two &amp; more'), "Joe's post linetwo & more");
 const now = 1_800_000_000_000;
+// 4chan ranks by the pace of the last 5 replies, whatever the thread's age, and drops threads with
+// no reply in a day. Times are seconds, as in the catalog.
+const s = now / 1000;
+const lastFive = (...agoS) => agoS.map((a, i) => ({ no: 100 + i, time: s - a, com: `reply &gt;${i}` }));
 const ranked = rankThreads('x', [
-  { no: 1, time: now / 1000 - 36000, replies: 300, sub: 'old and big' },       // 30/h
-  { no: 2, time: now / 1000 - 3600, replies: 60, sub: 'young and fast' },      // 60/h
-  { no: 3, time: now / 1000 - 60, replies: 4, sub: 'too few replies' },
-  { no: 4, time: now / 1000 - 60, replies: 900, sub: 'sticky', sticky: 1 },
+  { no: 1, time: s - 9 * 86400, replies: 700, sub: 'week-old general, busy now', last_replies: lastFive(1200, 900, 600, 300, 60) }, // 5 in 20 min
+  { no: 2, time: s - 3600, replies: 60, sub: 'new, slowing', last_replies: lastFive(3000, 2400, 1800, 1200, 600) },               // 5 in 50 min
+  { no: 3, time: s - 20 * 86400, replies: 300, sub: 'went quiet two days ago', last_replies: lastFive(200000, 190000, 180000, 175000, 172900) },
+  { no: 4, time: s - 60, replies: 4, sub: 'too few replies', last_replies: lastFive(50, 40, 30, 20) },
+  { no: 5, time: s - 60, replies: 900, sub: 'sticky', sticky: 1, last_replies: lastFive(5, 4, 3, 2, 1) },
 ], 10, now);
-assert.deepEqual(ranked.map((r) => r.title), ['young and fast', 'old and big']);
+assert.deepEqual(ranked.map((r) => r.title), ['week-old general, busy now', 'new, slowing']);
+assert.equal(ranked[0].activeAt, (s - 60) * 1000);
+assert.deepEqual(ranked[0].preview.replies[0], 'reply >0');
 assert.deepEqual(interleave([[1, 2, 3], ['a']]), [1, 'a', 2, 3]);
+// Mixing at the shares the ticker had on 10 Nov 2026: six subreddits, five news sites, three
+// boards, two channels, HN and three trend sources (195 headlines, Reddit 60 of them). Every
+// headline comes out once, no kind twice in a row, each subreddit keeps its own order, and the
+// opening isn't a run of subreddits.
+const src = (kind, name, n) => Array.from({ length: n }, (_, i) => ({ id: `${kind}/${name}:${i}`, kind }));
+const shares = [
+  ...['worldnews', 'news', 'technology', 'claude', 'pcgaming', 'games'].map((s) => src('reddit', s, 10)),
+  src('hn', 'hn', 10),
+  ...['ap', 'reuters'].map((c) => src('youtube', c, 10)),
+  ...['bbc', 'npr', 'abc', 'guardian', 'aljazeera'].map((o) => src('outlet', o, 10)),
+  src('gtrends', 'g', 10), src('bluesky', 'b', 5), src('mastodon', 'm', 10),
+  ...['news', 'v', 'g'].map((b) => src('4chan', b, 10)),
+];
+const mixed = mix(shares);
+const longestRun = (l) => l.reduce((acc, it, i) => {
+  acc.run = i > 0 && it.kind === l[i - 1].kind ? acc.run + 1 : 1;
+  acc.max = Math.max(acc.max, acc.run);
+  return acc;
+}, { run: 0, max: 0 }).max;
+assert.equal(mixed.length, 195);
+assert.equal(new Set(mixed.map((i) => i.id)).size, 195);
+assert.equal(longestRun(mixed), 1, 'a kind ran twice in a row');
+assert.deepEqual(mixed.filter((i) => i.id.startsWith('reddit/worldnews:')).map((i) => i.id), shares[0].map((i) => i.id));
+assert.ok(mixed.slice(0, 10).filter((i) => i.kind === 'reddit').length <= 4, 'Reddit crowds the opening');
+// A kind with most of the headlines is spaced out, not left to run on at the end: at 30 to 5,
+// runs of at most 6 and HN still near the end.
+const heavy = mix([src('reddit', 'a', 30), src('hn', 'h', 5)]);
+assert.ok(longestRun(heavy) <= 6 && heavy.findLastIndex((i) => i.kind === 'hn') >= 28, heavy.map((i) => i.kind[0]).join(''));
+assert.deepEqual(mix([[], src('hn', 'hn', 2)]).map((i) => i.id), ['hn/hn:0', 'hn/hn:1']);
 // Combined feed: entries split by <category term>, case-insensitively, ranks counted per subreddit.
 const entry = (id, term) =>
   `<entry><category term="${term}" label="r/${term}"/><content type="html">x</content><id>${id}</id>` +
@@ -135,6 +178,53 @@ assert.deepEqual(parseOutletRef('BBC'), { key: 'bbc' });
 assert.deepEqual(parseOutletRef('https://example.com/feed.xml'), { url: 'https://example.com/feed.xml' });
 assert.equal(parseOutletRef('bbc.co.uk'), null);
 assert.equal(parseOutletRef('ftp://example.com/feed'), null);
+// X trends, in the shape of the example response in X's docs: a hashtag is URL-encoded into the
+// search link, a missing count stays null, a blank name is dropped.
+const xt = parseXTrends([
+  { trend_name: '#AI', tweet_count: 125000 },
+  { trend_name: 'Breaking News' },
+  { trend_name: '  ' },
+], 'US', 10);
+xt.forEach(checkItem);
+assert.deepEqual(xt.map((i) => [i.rank, i.title, i.posts, i.url, i.source]), [
+  [1, '#AI', 125000, 'https://x.com/search?q=%23AI', 'X'],
+  [2, 'Breaking News', null, 'https://x.com/search?q=Breaking%20News', 'X'],
+]);
+assert.equal(xt[0].id, 'x:23424977:#ai');
+assert.equal(parseXTrends([{ trend_name: 'a' }, { trend_name: 'b' }], 'GB', 1).length, 1);
+assert.deepEqual(['US', 'GB', 'DE'].map(xLabel), ['X', 'X GB', 'X worldwide']);
+
+// Hover panel. A Reddit text post's body comes from the feed, without Reddit's "submitted by" footer.
+const textPost = parseRedditFeed(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><category term="news"/>
+  <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;First point.&lt;/p&gt;&lt;p&gt;Second &amp;amp; third.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt; &amp;#32; submitted by &lt;a href="https://www.reddit.com/user/x"&gt;/u/x&lt;/a&gt; &lt;a href="https://www.reddit.com/r/news/comments/t3_e/"&gt;[link]&lt;/a&gt;</content>
+  <id>t3_e</id><link href="https://www.reddit.com/r/news/comments/t3_e/"/><published>2026-11-09T04:02:37+00:00</published><title>Self post</title></entry></feed>`, ['news']).get('news')[0];
+assert.deepEqual(textPost.preview, { paragraphs: ['First point.', 'Second & third.'] });
+assert.equal(textPost.link, null);
+// Readability finds the article and only its text comes through: no menu, script or footer, the
+// repeated headline dropped, a quote's paragraphs marked as quote, list items kept as items.
+const longPara = (n) => `Paragraph ${n} of the story carries enough ordinary words to look like an article to a reader view, which weighs text length and commas, so it goes on a little, and then a little more.`;
+const art = articleBlocks(`<!doctype html><html><head><title>Big news | Example</title><script>var tracking = 1;</script></head><body>
+  <nav><a href="/">Home</a><a href="/world">World</a></nav>
+  <article><h1>Big news</h1><p>${longPara(1)}</p><p>${longPara(2)}</p>
+    <blockquote><p>A quoted line, as said.</p></blockquote><h2>What happens next</h2>
+    <ul><li>First step</li><li>Second step</li></ul><p>${longPara(3)}</p></article>
+  <footer>© Example 2026. All rights reserved.</footer></body></html>`, 'Big news');
+assert.deepEqual(art.blocks.map((b) => b.type), ['text', 'text', 'quote', 'heading', 'item', 'item', 'text']);
+assert.ok(!art.blocks.some((b) => /tracking|Home|rights reserved/.test(b.text)), JSON.stringify(art.blocks));
+assert.equal(art.blocks[2].text, 'A quoted line, as said.');
+// What each kind of headline asks for and shows: an outlet while its article loads, after the site
+// refuses, and once read; HN's article plus comments; a 4chan thread and an X trend with no request.
+const outletItem = { kind: 'outlet', title: 'Big news', url: 'https://www.example.com/a', preview: { summary: 'The feed says this.' } };
+assert.deepEqual(previewRequests(outletItem), [['article', 'https://www.example.com/a']]);
+assert.deepEqual(previewView(outletItem, {}), { sections: [{ blocks: [{ type: 'text', text: 'The feed says this.' }] }], status: 'Fetching the article from example.com…' });
+assert.equal(previewView(outletItem, { article: { error: 'HTTP 403' } }).status, 'example.com: HTTP 403; showing the feed’s description');
+assert.deepEqual(previewView(outletItem, { article: { value: { ...art, site: 'example.com' } } }).sections, [{ blocks: art.blocks }]);
+const hnItem = { kind: 'hn', title: 'Show HN', url: 'https://news.ycombinator.com/item?id=1', link: 'https://example.org/x', kids: [11, 12] };
+assert.deepEqual(previewRequests(hnItem), [['article', 'https://example.org/x'], ['comments', '11,12']]);
+assert.deepEqual(previewView(hnItem, { comments: { value: [{ by: 'pg', paragraphs: ['Nice.'] }] } }).sections.at(-1), { heading: 'Top comments', entries: [{ by: 'pg', paragraphs: ['Nice.'] }] });
+assert.deepEqual(previewRequests(ranked[0]), []);
+assert.deepEqual(previewView(ranked[0], {}).sections.map((s) => s.heading ?? 'text'), ['Latest replies']);
+assert.deepEqual(previewView(xt[0], {}).sections, [{ note: 'X sends its trends without posts. Open in browser shows them on X.' }]);
 console.log('offline checks ok');
 
 // Reddit allows one anonymous RSS request a minute, so back-to-back probes (or a running ticker
@@ -183,6 +273,24 @@ assert.ok(bsky.length > 0, 'Bluesky returned no rising trends');
 bsky.forEach(checkItem);
 console.log(`Bluesky: ${bsky.length} trends`);
 for (const it of bsky.slice(0, 3)) console.log(`  ${it.posts} posts  ${it.title}  -> ${it.context?.slice(0, 60)}`);
+// The hover panel's posts for a trend come from the trend's own feed, without signing in.
+assert.match(bsky[0].feed, /^at:\/\/did:[a-z]+:[^/]+\/app\.bsky\.feed\.generator\/[^/]+$/);
+const bskyPosts = await fetchBlueskyPosts(bsky[0].feed);
+assert.ok(bskyPosts.length > 0 && bskyPosts.every((p) => p.by && p.paragraphs.length), JSON.stringify(bskyPosts).slice(0, 300));
+console.log(`  panel for "${bsky[0].title}": ${bskyPosts.length} posts, first by ${bskyPosts[0].by}`);
+
+// X is billed per request, so the probe only buys a real list when you hand it your key
+// (X_BEARER_TOKEN). Without one it checks that a wrong key is reported in X's own words.
+await assert.rejects(fetchXTrends('not-a-real-token', 'US', 10), /^Error: X trends: HTTP 401 Unauthorized$/);
+if (process.env.X_BEARER_TOKEN) {
+  const xLive = await fetchXTrends(process.env.X_BEARER_TOKEN, 'US', 10);
+  assert.ok(xLive.length > 0, 'X returned no trends');
+  xLive.forEach(checkItem);
+  console.log(`X: ${xLive.length} trends (1 billed request)`);
+  for (const it of xLive.slice(0, 3)) console.log(`  ${it.posts ?? '?'} posts  ${it.title}`);
+} else {
+  console.log('X: a wrong key is refused with HTTP 401; set X_BEARER_TOKEN to fetch a real list (costs $0.01)');
+}
 
 const hnLive = await fetchHackerNews(10);
 assert.equal(hnLive.length, 10, `Hacker News returned ${hnLive.length} of 10 stories`);
@@ -190,6 +298,10 @@ hnLive.forEach(checkItem);
 assert.ok(hnLive.every((it) => Number.isFinite(it.points)), 'HN story without points');
 console.log(`Hacker News: ${hnLive.length} stories`);
 for (const it of hnLive.slice(0, 3)) console.log(`  #${it.rank} ${it.points}pts ${it.replies}c ${it.title.slice(0, 70)}  [${it.domain ?? 'self'}]`);
+const discussed = hnLive.find((it) => it.kids.length);
+const comments = await fetchHnComments(discussed.kids);
+assert.ok(comments.length > 0 && comments.every((c) => c.by && c.paragraphs.length), JSON.stringify(comments).slice(0, 300));
+console.log(`  panel for "${discussed.title.slice(0, 50)}": ${comments.length} of ${discussed.kids.length} top comments, first by ${comments[0].by}`);
 
 const mastoLive = await fetchMastodonLinks(10);
 assert.ok(mastoLive.length > 0, 'Mastodon returned no trending links');
@@ -198,13 +310,32 @@ console.log(`Mastodon: ${mastoLive.length} links, ${mastoLive.filter((it) => it.
 for (const it of mastoLive.slice(0, 3)) console.log(`  ${it.posts} posts  ${it.title.slice(0, 70)}  [${it.domain}]`);
 
 // Every named outlet, live: a broken or moved feed shows up here before it shows up on the ticker.
+const leads = {};
 for (const [key, outlet] of Object.entries(OUTLETS)) {
   const items = await fetchOutlet(outlet, 10);
-  assert.ok(items.length > 0, `${key}: no headlines under 2 days old`);
+  assert.ok(items.length > 0, `${key}: no headlines under a day old`);
   items.forEach(checkItem);
+  leads[key] = items[0];
   const newest = Math.min(...items.map((it) => (it.postedAt == null ? Infinity : Date.now() - it.postedAt)));
   console.log(`  ${key.padEnd(16)} ${String(items.length).padStart(2)} headlines, newest ${Math.round(newest / 60_000)} min old  | ${items[0].title.slice(0, 60)}`);
 }
+// Article text for the hover panel, from one lead story per subject. Readability runs on the app's
+// main thread, so its time is printed apart from the download. A lead can be a video or live page
+// with little text, so three of the four must read as articles.
+const read = [];
+for (const key of ['bbc', 'npr', 'ars', 'pcgamer']) {
+  const it = leads[key];
+  const html = await (await get(it.url, { Accept: 'text/html' })).text();
+  const t0 = performance.now();
+  const a = articleBlocks(html, it.title);
+  const ms = Math.round(performance.now() - t0);
+  read.push(a?.words ?? 0);
+  console.log(`  article ${key.padEnd(8)} ${String(a?.words ?? 0).padStart(5)} words from a ${Math.round(html.length / 1024)} KB page, extracted in ${ms} ms | ${a?.blocks[0].text.slice(0, 50) ?? 'none'}`);
+}
+assert.ok(read.filter((w) => w >= 100).length >= 3, `too few articles read: ${read}`);
+const fetched = await fetchArticle(leads['guardian-world'].url, leads['guardian-world'].title);
+assert.equal(fetched.site, 'theguardian.com');
+console.log(`  fetchArticle guardian-world: ${fetched.words} words, ${fetched.blocks.length} blocks`);
 // A pasted link is checked and named from the feed itself; a page that isn't a feed is refused.
 const pasted = await resolveOutlet(parseOutletRef('https://feeds.arstechnica.com/arstechnica/index'));
 console.log(`pasted feed link -> "${pasted.title}"`);

@@ -11,7 +11,8 @@ const notice = document.getElementById('notice');
 const FILL_AHEAD_PX = 300; // build this far past the far edge so items never pop in visibly
 const MAX_DT_S = 0.1; // after a stall (sleep, hidden), resume rather than leap
 
-// list arrives from main already ordered per source with headlines you haven't seen first.
+// list arrives from main already mixed across sources, with every headline you haven't seen ahead
+// of every one you have, so a newly fetched headline is the next one picked.
 // Within a session every headline is shown once before any repeats: shownThisPass tracks that.
 let list = [];
 const shownThisPass = new Set();
@@ -39,58 +40,21 @@ let floating = false;
 let hovering = false;
 let lastT = null;
 
-function ago(ms) {
-  const m = Math.max(0, Math.round((Date.now() - ms) / 60_000));
-  if (m < 60) return `${m}m`;
-  const h = Math.round(m / 60);
-  return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
-}
+// Hover panel. Resting the mouse on a headline for DWELL_MS fills a line under it, then asks main
+// to open its panel. 3 s is the delay picked in the design doc, so reading a headline with the
+// mouse on it doesn't open anything.
+const DWELL_MS = 3000;
+root.style.setProperty('--dwell-ms', `${DWELL_MS}ms`);
+let overId = null; // headline under the mouse
+let dwellEl = null;
+let dwellTimer = null;
+let previewOpen = null; // id whose panel is open; the ticker holds still while it is
 
-function span(cls, text) {
-  const s = document.createElement('span');
-  s.className = cls;
-  if (text != null) s.textContent = text;
-  return s;
-}
-
-function compact(n) {
-  if (n < 1000) return String(n);
-  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}K`;
-  return `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)}M`;
-}
-
-function metaText(it) {
-  if (it.kind === 'reddit') return `${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
-  if (it.kind === 'hn') return `${it.points} points  ${it.domain ? `${it.domain}  ` : ''}${ago(it.postedAt)}`;
-  if (it.kind === 'youtube') return `${it.views != null ? `${compact(it.views)} views  ` : ''}${ago(it.postedAt)}`;
-  // The tag already names the outlet; a feed without dates leaves no age to show.
-  if (it.kind === 'outlet') return it.postedAt != null ? ago(it.postedAt) : '';
-  if (it.kind === 'gtrends') return `${it.searches ? `${it.searches} searches  ` : ''}${ago(it.postedAt)}`;
-  if (it.kind === 'bluesky') return `${it.posts != null ? `${compact(it.posts)} posts  ` : ''}${ago(it.postedAt)}`;
-  if (it.kind === 'mastodon') {
-    // Some link cards carry no publish date; then there's no age to show.
-    return `${compact(it.posts)} posts  ${it.domain}${it.postedAt != null ? `  ${ago(it.postedAt)}` : ''}`;
-  }
-  return `${it.replies} replies  ${ago(it.postedAt)}`;
-}
-
-// Four chip colors per theme (DESIGN.md), grouped by kind of source: HN is a vote-ranked link
-// site like Reddit, news outlets are publishers like the AP and Reuters YouTube channels, and
-// Mastodon's trending links sit with the other trends.
-const TAG_CLASS = {
-  reddit: 'reddit',
-  hn: 'reddit',
-  '4chan': 'chan',
-  youtube: 'youtube',
-  outlet: 'youtube',
-  gtrends: 'trend',
-  bluesky: 'trend',
-  mastodon: 'trend',
-};
-
+// metaText, TAG_CLASS and span come from headline.js, which the hover panel shares.
 function makeItem(it) {
   const a = document.createElement('a');
-  a.className = 'item';
+  a.className = it.id === previewOpen ? 'item previewing' : 'item';
+  a.dataset.id = it.id;
   a.dataset.url = it.url;
   a.title = it.context ? `${it.title}
 ${it.context}` : it.title;
@@ -149,18 +113,36 @@ function fill() {
   }
 }
 
+// A dismissed headline leaves at once and the ones after it close up. If it was the leading one,
+// the next starts square at the edge (and holds there in a one-row roll) rather than half cut off.
+function removeFromTrack(id) {
+  if (dwellEl?.dataset.id === id) cancelDwell();
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (ids[i] !== id) continue;
+    track.children[i].remove();
+    total -= sizes[i];
+    sizes.splice(i, 1);
+    ids.splice(i, 1);
+    if (i === 0) {
+      offset = 0;
+      if (stepped) holdUntil = performance.now() + control.holdMs;
+    }
+  }
+}
+
 function dropPassed() {
   while (sizes.length && offset + sizes[0] <= 0) {
     const s = sizes.shift();
     ids.shift();
     offset += s;
     total -= s;
+    if (track.firstElementChild === dwellEl) cancelDwell();
     track.firstElementChild.remove();
   }
 }
 
 function advance(dt, now) {
-  if (control.paused || hovering) return;
+  if (control.paused || hovering || previewOpen) return;
   if (!stepped) {
     const px = (axis === 'x' ? control.crawlPxS : control.rollPxS) * dt;
     offset -= px;
@@ -190,6 +172,7 @@ function frame(t) {
 // Clear the track and lay it out again: needed whenever layout, theme or window size changes,
 // because every stored size was measured under the old ones.
 function rebuild() {
+  cancelDwell();
   // What was on screen goes back in the queue, so a theme or layout switch doesn't skip it.
   for (const id of ids) shownThisPass.delete(id);
   track.replaceChildren();
@@ -245,26 +228,75 @@ window.ticker.onFeed((p) => {
 });
 
 window.ticker.onControl(applyControl);
+window.ticker.onDismiss((id) => {
+  list = list.filter((x) => x.id !== id);
+  removeFromTrack(id);
+});
 
 // Fonts swap in after first layout and change every item's size; the window can be resized by a
 // form-factor switch or a display change. Both invalidate the stored sizes.
 document.fonts.addEventListener('loadingdone', rebuild);
 window.addEventListener('resize', rebuild);
 
+function cancelDwell() {
+  clearTimeout(dwellTimer);
+  dwellTimer = null;
+  dwellEl?.classList.remove('dwell');
+  dwellEl = null;
+}
+
+function startDwell(el) {
+  cancelDwell();
+  if (el.dataset.id === previewOpen) return;
+  dwellEl = el;
+  el.classList.add('dwell');
+  dwellTimer = setTimeout(() => {
+    const r = el.getBoundingClientRect();
+    window.ticker.dwell(el.dataset.id, { left: r.left, top: r.top });
+  }, DWELL_MS);
+}
+
+// main decides when the panel closes, from where the mouse is: on this headline, on the panel, or neither.
+function setOver(el) {
+  const id = el?.dataset.id ?? null;
+  if (id === overId) return;
+  overId = id;
+  window.ticker.over(id);
+  if (el) startDwell(el);
+  else cancelDwell();
+}
+
+window.ticker.onPreviewOpen((id) => {
+  previewOpen = id;
+  for (const el of track.children) el.classList.toggle('previewing', el.dataset.id === id);
+  if (dwellEl?.dataset.id === id) cancelDwell();
+});
+
 wrap.addEventListener('mouseenter', () => { hovering = true; });
-wrap.addEventListener('mouseleave', () => { hovering = false; });
+wrap.addEventListener('mouseleave', () => {
+  hovering = false;
+  setOver(null);
+});
+// mousemove rather than mouseover: after a wheel scrub the mouse may still be inside the same
+// element, which fires no mouseover, and the new headline under it must still be found.
+wrap.addEventListener('mousemove', (e) => setOver(e.target.closest('.item')));
 wrap.addEventListener('wheel', (e) => {
   // Scrub forward only: passed items are already removed from the track.
   offset -= Math.max(0, e.deltaY + e.deltaX) * 0.6;
   if (stepped) holdUntil = 0;
+  // The headline under the mouse has moved on; the next mouse move finds the new one.
+  setOver(null);
 });
 track.addEventListener('click', (e) => {
   const item = e.target.closest('.item');
-  if (item) window.ticker.open(item.dataset.url);
+  if (!item) return;
+  cancelDwell();
+  window.ticker.open(item.dataset.url);
 });
 window.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  window.ticker.menu();
+  cancelDwell();
+  window.ticker.menu(e.target.closest('.item')?.dataset.id ?? null);
 });
 
 // Floating form factors move by dragging the stamp. Done by hand over IPC because the window
@@ -302,6 +334,8 @@ window.tickerDebug = () => ({
   total,
   view: viewSize(),
   firstSize: sizes[0] ?? null,
+  dwelling: dwellEl?.dataset.id ?? null,
+  previewOpen,
   font: document.fonts.check(`16px ${getComputedStyle(root).getPropertyValue('--face').split(',')[0]}`),
 });
 

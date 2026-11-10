@@ -18,27 +18,8 @@ body {
   cursor: default;
 }
 
-/* The theme's surface texture (LED gaps, scanlines, flap hinge) sits over everything but takes no clicks. */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 2;
-  pointer-events: none;
-  background: var(--overlay);
-  background-size: var(--overlay-size);
-}
+/* The surface texture and source chips are in shared.css. */
 .lines-many::after { background-repeat: var(--overlay-repeat-tall, repeat); }
-
-[data-theme="interstate"] body::before {
-  content: "";
-  position: fixed;
-  inset: 3px;
-  z-index: 2;
-  pointer-events: none;
-  border: 2px solid #FFFFFF;
-  border-radius: 6px;
-}
 
 #stamp {
   flex: none;
@@ -76,22 +57,6 @@ body::after {
   text-shadow: var(--glow);
 }
 
-.tag {
-  flex: none;
-  padding: 0 calc(var(--step) * 1.5);
-  border-radius: var(--radius);
-  font-size: var(--tag-size);
-  font-weight: var(--bold);
-  line-height: 1.45;
-  letter-spacing: var(--tracking);
-}
-.tag.reddit { background: var(--reddit-bg); color: var(--reddit-fg); }
-.tag.chan { background: var(--chan-bg); color: var(--chan-fg); }
-.tag.youtube { background: var(--yt-bg); color: var(--yt-fg); }
-.tag.trend { background: var(--trend-bg); color: var(--trend-fg); }
-/* Themes with no tag fill show the board as an outlined box, like the inverse/outline pair on a terminal. */
-[data-theme="phosphor"] .tag.chan { box-shadow: inset 0 0 0 1px var(--chan-fg); }
-
 .fresh {
   flex: none;
   width: 6px;
@@ -104,13 +69,8 @@ body::after {
   font-size: var(--hl-size);
   text-transform: var(--case);
   letter-spacing: var(--tracking);
-}
-
-.meta {
-  flex: none;
-  color: var(--muted);
-  font-size: var(--meta-size);
-  letter-spacing: var(--tracking);
+  /* The hover panel's dwell line, drawn as a background so roll mode's overflow clip can't cut it. */
+  background: linear-gradient(var(--hl), var(--hl)) left bottom / 0 2px no-repeat;
 }
 
 .context {
@@ -123,7 +83,12 @@ body::after {
 .lines-one.dir-roll .context { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .lines-many .context { display: block; margin-top: calc(var(--step) * 1); line-height: 1.3; }
 
-.item:hover .hl { text-decoration: underline; text-underline-offset: 3px; }
+/* Resting on a headline fills a line under it over the dwell time (set by ticker.js); a full line
+   stays while its panel is open. The line replaces the old hover underline: it shows the same
+   "this is the one under the mouse" from the first moment. */
+.dwell .hl { animation: dwell var(--dwell-ms) linear forwards; }
+.previewing .hl { background-size: 100% 2px; }
+@keyframes dwell { to { background-size: 100% 2px; } }
 
 #notice {
   padding: 0 calc(var(--step) * 4);

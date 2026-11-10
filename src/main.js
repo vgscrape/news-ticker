@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, safeStorage, screen, shell } = require('electron');
 const {
   SUBREDDIT_NAME,
   BOARD_NAME,
@@ -8,7 +8,8 @@ const {
   fetchRedditTop,
   fetchBoard,
   rankThreads,
-  interleave,
+  mix,
+  MAX_AGE_MS,
   setFetch,
   REQUEST_TIMEOUT_MS,
   parseYoutubeRef,
@@ -17,13 +18,18 @@ const {
   GEO,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  xWoeid,
+  xLabel,
+  fetchXTrends,
   fetchMastodonLinks,
   fetchHackerNews,
+  OUTLET_GROUPS,
   OUTLETS,
   parseOutletRef,
   resolveOutlet,
   fetchOutlet,
 } = require('./feeds');
+const { previewRequests, fetchPreviewPart, previewView } = require('./preview');
 const THEMES = require('./themes');
 
 const BAND_H = 32;
@@ -33,6 +39,9 @@ const CHAN_EVERY_MS = 3 * 60_000;
 const CHAN_GAP_MS = 1_100; // 4chan API rule: no more than one request per second
 // Google Trends and Bluesky publish new topics every few minutes; 10 min keeps them current.
 const TRENDS_EVERY_MS = 10 * 60_000;
+// X bills $0.010 per trends request (docs.x.com pricing, 10 Nov 2026), so its list is bought every
+// 30 min rather than every 10: 2¢ for each hour the ticker runs.
+const X_EVERY_MS = 30 * 60_000;
 // Channel feeds only change when a video is posted; news channels post a few times an hour at most.
 const YOUTUBE_EVERY_MS = 10 * 60_000;
 const YOUTUBE_GAP_MS = 1_000;
@@ -70,10 +79,13 @@ const DEFAULTS = {
     { handle: '@AssociatedPress', id: 'UC52X5wxOL_s5yw0dQk7NtgA', title: 'Associated Press' },
   ],
   hackerNews: true,
-  // Two US and three international newsrooms. More than a few makes one pass of the ticker long:
-  // all 16 named outlets would roughly double it, to about 50 minutes at normal speed.
+  // Two US and three international newsrooms. Each outlet adds perSource headlines to every pass
+  // of the ticker: the defaults are 15 sources, so turning on all 34 named sites would make one
+  // pass about three times as long.
   outlets: ['bbc', 'npr', 'abc', 'guardian-world', 'aljazeera'].map((key) => ({ key, ...OUTLETS[key] })),
-  trends: { google: true, geo: 'US', bluesky: true, mastodon: true },
+  // X is off until you give it your own API key (see fetchXTrends).
+  trends: { google: true, geo: 'US', bluesky: true, mastodon: true, x: false },
+  xKey: null, // the Bearer Token, encrypted by safeStorage (Windows DPAPI) and base64-encoded
   perSource: 10,
   speed: 'normal',
   theme: 'newsroom',
@@ -97,6 +109,7 @@ let lastRedditAt = 0;
 let redditTimer = null;
 let chanTimer = null;
 let openableUrls = new Set();
+let onTicker = new Map(); // id -> headline, for the right-click menu
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -136,16 +149,20 @@ function saveCache() {
 }
 
 // ---- What you've already seen. The renderer reports each headline as it comes on screen; that
-// history (kept 2 days, saved across restarts) decides the order after a reopen: headlines you
-// haven't seen go first, so reopening doesn't replay the same top posts.
+// history (kept 2 days, saved across restarts) puts every headline you haven't seen ahead of every
+// one you have, so new headlines cut in as soon as they're fetched and reopening doesn't replay
+// the same top posts. Seen headlines only come round again once nothing unseen is left.
+// Dismissed ones (right-click) never come back. Both outlast the 24 h age limit, so a headline
+// can't age back into view.
 const SHOWN_KEEP_MS = 48 * 3600_000;
-const SEEN_RECENTLY_MS = 6 * 3600_000; // after this, a headline counts as unseen again for ordering
 let shown = new Map(); // id -> last time it came on screen
 let shownDirty = false;
+let dismissed = new Map(); // id -> when it was dismissed
 
 function loadShown() {
   const cutoff = Date.now() - SHOWN_KEEP_MS;
   shown = new Map(Object.entries(readJson(userFile('shown.json'), {})).filter(([, t]) => t > cutoff));
+  dismissed = new Map(Object.entries(readJson(userFile('dismissed.json'), {})).filter(([, t]) => t > cutoff));
 }
 
 function saveShown() {
@@ -156,22 +173,32 @@ function saveShown() {
   shownDirty = false;
 }
 
-// Stable within each group: unseen keep the source's own rank order; seen ones go last,
+// Dismissing is rare and deliberate, so it's written straight away (snap runs write nothing).
+function dismiss(id) {
+  dismissed.set(id, Date.now());
+  if (!snapPath) {
+    const cutoff = Date.now() - SHOWN_KEEP_MS;
+    for (const [k, t] of dismissed) if (t < cutoff) dismissed.delete(k);
+    fs.writeFileSync(userFile('dismissed.json'), JSON.stringify(Object.fromEntries(dismissed)));
+  }
+  if (preview?.item.id === id) closePreview();
+  ticker?.webContents.send('dismiss', id);
+  publish();
+}
+
+// One source's list split in two, each in the source's own rank order except that seen ones go
 // longest-ago first. `unseen` (the marker) is only set for sources you've watched before, so a
 // first launch or a newly added source doesn't mark everything.
-function orderBySeen(items) {
-  const now = Date.now();
+function splitBySeen(items) {
   const watched = items.some((it) => shown.has(it.id));
   const fresh = [];
   const seen = [];
   for (const it of items) {
-    const at = shown.get(it.id);
-    const tagged = { ...it, unseen: watched && at === undefined };
-    if (at === undefined || now - at > SEEN_RECENTLY_MS) fresh.push(tagged);
-    else seen.push(tagged);
+    if (shown.has(it.id)) seen.push(it);
+    else fresh.push({ ...it, unseen: watched });
   }
   seen.sort((a, b) => shown.get(a.id) - shown.get(b.id));
-  return [...fresh, ...seen];
+  return { fresh, seen };
 }
 
 // A source counts as stale when its newest successful fetch is older than this. Every source is
@@ -187,25 +214,39 @@ function staleSources() {
   if (config.hackerNews) groups.push({ label: 'Hacker News', at: cache.hn?.fetchedAt ?? 0 });
   for (const c of config.youtube) groups.push({ label: c.title, at: cache.youtube[c.id]?.fetchedAt ?? 0 });
   for (const o of config.outlets) groups.push({ label: o.title, at: cache.outlets[o.url]?.fetchedAt ?? 0 });
-  for (const k of trendKeys()) groups.push({ label: TREND_LABELS[k], at: cache.trends[k]?.fetchedAt ?? 0 });
+  for (const k of trendKeys()) {
+    // X is only asked every 30 min, so it gets a missed refresh's slack on top before counting as stale.
+    groups.push({ label: TREND_LABELS[k], at: cache.trends[k]?.fetchedAt ?? 0, after: isXKey(k) ? X_EVERY_MS * 2 : STALE_AFTER_MS });
+  }
   for (const b of config.boards) groups.push({ label: `/${b}/`, at: cache.chan[b]?.fetchedAt ?? 0 });
   // Never-fetched sources are reported as "waiting", not stale.
   return groups
-    .filter((g) => g.at > 0 && now - g.at > STALE_AFTER_MS)
+    .filter((g) => g.at > 0 && now - g.at > (g.after ?? STALE_AFTER_MS))
     .sort((a, b) => a.at - b.at)
     .map((g) => ({ label: g.label, ageMin: Math.round((now - g.at) / 60_000) }));
 }
 
 function publish({ restart = false } = {}) {
   const hn = config.hackerNews ? [cache.hn] : [];
+  const now = Date.now();
+  // A 4chan thread counts by its last reply (activeAt), not by when it was started.
+  const today = (items) => items.filter((it) => {
+    const at = it.activeAt ?? it.postedAt;
+    return at == null || now - at <= MAX_AGE_MS;
+  });
   const lists = [
-    ...config.subreddits.map((s) => cache.reddit[s]?.items ?? []),
-    ...hn.map((c) => c?.items ?? []),
-    ...config.youtube.map((c) => cache.youtube[c.id]?.items ?? []),
-    ...config.outlets.map((o) => cache.outlets[o.url]?.items ?? []),
+    ...config.subreddits.map((s) => today(cache.reddit[s]?.items ?? [])),
+    ...hn.map((c) => today(c?.items ?? [])),
+    ...config.youtube.map((c) => today(cache.youtube[c.id]?.items ?? [])),
+    // A most-viewed list ranks by today's readers, whatever the articles' dates.
+    ...config.outlets.map((o) => {
+      const items = cache.outlets[o.url]?.items ?? [];
+      return o.byViews ? items : today(items);
+    }),
+    // Trends are what people are talking about now, whatever their articles' dates.
     ...trendKeys().map((k) => cache.trends[k]?.items ?? []),
-    ...config.boards.map((b) => cache.chan[b]?.items ?? []),
-  ].map(orderBySeen);
+    ...config.boards.map((b) => today(cache.chan[b]?.items ?? [])),
+  ].map((l) => splitBySeen(l.filter((it) => !dismissed.has(it.id))));
   const fetched = [
     ...config.subreddits.map((s) => cache.reddit[s]?.fetchedAt ?? 0),
     ...hn.map((c) => c?.fetchedAt ?? 0),
@@ -224,9 +265,11 @@ function publish({ restart = false } = {}) {
   ];
   // Snap runs can narrow the ticker to some source kinds (--only=gtrends,bluesky) to capture them.
   const only = snapPath && argVal('only') ? new Set(argVal('only').split(',')) : null;
-  const items = interleave(lists).filter((it) => !only || only.has(it.kind));
-  // The renderer may only open what's on the ticker right now (see the 'open' handler).
+  const items = [...mix(lists.map((l) => l.fresh)), ...mix(lists.map((l) => l.seen))].filter((it) => !only || only.has(it.kind));
+  // The renderer may only open what's on the ticker right now (see the 'open' handler), and the
+  // menu may only dismiss it.
   openableUrls = new Set(items.map((it) => it.url));
+  onTicker = new Map(items.map((it) => [it.id, it]));
   const payload = {
     items,
     updatedAt: Math.max(0, ...fetched) || null,
@@ -329,7 +372,27 @@ function trendKeys() {
     TREND_LABELS.mastodon = 'Mastodon trending';
     keys.push('mastodon');
   }
+  if (config.trends.x && config.xKey) {
+    const k = xTrendKey();
+    TREND_LABELS[k] = `${xLabel(config.trends.geo)} trends`;
+    keys.push(k);
+  }
   return keys;
+}
+
+// X shares the country box with Google Trends; countries X's docs don't list share the worldwide key.
+const xTrendKey = () => `x:${xWoeid(config.trends.geo)}`;
+const isXKey = (k) => k.startsWith('x:');
+
+// safeStorage's sync calls are deprecated as of Electron 45. When the OS has rotated its key, the
+// token is stored again under the new one (except in snap runs, which never save the config).
+async function xToken() {
+  const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(config.xKey, 'base64'));
+  if (shouldReEncrypt && !snapPath) {
+    config.xKey = (await safeStorage.encryptStringAsync(result)).toString('base64');
+    saveConfig();
+  }
+  return result;
 }
 
 function fetchTrend(key) {
@@ -340,7 +403,10 @@ function fetchTrend(key) {
 
 // Refresh now: everything except Reddit fetches immediately; Reddit goes as soon as its
 // one-a-minute window allows, as a combined request so every subreddit updates together.
+// X keeps its own 30-minute schedule, so the cost of X trends doesn't depend on clicks.
 async function refreshNow() {
+  // The crawl starts a fresh pass, so the open panel's headline leaves the screen.
+  closePreview();
   combinedNext = true;
   scheduleReddit(lastRedditAt + REDDIT_GAP_MS - Date.now());
   await Promise.all([hnTick(), youtubeTick(), outletsTick(), trendsTick(), chanTick()]);
@@ -381,7 +447,7 @@ async function hnTick() {
 let trendsTimer = null;
 async function trendsTick() {
   clearTimeout(trendsTimer);
-  for (const k of trendKeys()) {
+  for (const k of trendKeys().filter((key) => !isXKey(key))) {
     try {
       const items = await deadline(fetchTrend(k), TREND_LABELS[k]);
       cache.trends[k] = { items, fetchedAt: Date.now() };
@@ -392,6 +458,28 @@ async function trendsTick() {
   }
   publish();
   trendsTimer = setTimeout(trendsTick, TRENDS_EVERY_MS);
+}
+
+// A list fetched less than 30 min ago (before a restart, or by the key check on save) is used
+// as it is, and the next request waits out the rest of the 30 min.
+let xTimer = null;
+async function xTick() {
+  clearTimeout(xTimer);
+  const k = trendKeys().find(isXKey);
+  if (!k) return;
+  const age = Date.now() - (cache.trends[k]?.fetchedAt ?? 0);
+  if (age < X_EVERY_MS) {
+    xTimer = setTimeout(xTick, X_EVERY_MS - age);
+    return;
+  }
+  try {
+    cache.trends[k] = { items: await deadline(fetchXTrends(await xToken(), config.trends.geo, config.perSource), TREND_LABELS[k]), fetchedAt: Date.now() };
+    errors.delete(TREND_LABELS[k]);
+  } catch (e) {
+    errors.set(TREND_LABELS[k], e.message);
+  }
+  publish();
+  xTimer = setTimeout(xTick, X_EVERY_MS);
 }
 
 let youtubeTimer = null;
@@ -513,12 +601,13 @@ function createTicker() {
 
 function openSources() {
   if (sourcesWin) return sourcesWin.focus();
-  // Sized to the form's content (907 px with every field, measured by npm run snap, which flags
-  // an overflow). On a screen shorter than that the form scrolls.
+  // Sized to the form's content (1086 px with every field, measured by npm run snap, which flags
+  // an overflow). 520 px wide because narrower adds wrapped lines: 1141 px tall at 440, while
+  // past 560 nothing more unwraps. On a screen shorter than that the form scrolls.
   const wa = screen.getPrimaryDisplay().workArea;
   sourcesWin = new BrowserWindow({
-    width: 440,
-    height: Math.min(930, wa.height),
+    width: 520,
+    height: Math.min(1110, wa.height),
     useContentSize: true,
     resizable: false,
     title: 'Ticker sources',
@@ -534,6 +623,8 @@ function openSources() {
 }
 
 function applyLayout() {
+  // The panel was placed and themed for the old layout.
+  closePreview();
   saveConfig();
   placeTicker();
   sendControl();
@@ -566,7 +657,13 @@ function positionMenu() {
   ];
 }
 
-function buildMenu() {
+// Long titles are cut to fit a menu; '&' is doubled because Windows menus read it as a shortcut key.
+function menuTitle(title) {
+  const cut = title.length > 50 ? `${title.slice(0, 49).trimEnd()}…` : title;
+  return cut.replaceAll('&', '&&');
+}
+
+function buildMenu(headline = null) {
   const oneRow = FORM_FACTORS[config.formFactor].oneRow;
   const radio = (key, value, label, extra = {}) => ({
     label,
@@ -579,6 +676,9 @@ function buildMenu() {
     ...extra,
   });
   return Menu.buildFromTemplate([
+    ...(headline
+      ? [{ label: `Dismiss “${menuTitle(headline.title)}”`, click: () => dismiss(headline.id) }, { type: 'separator' }]
+      : []),
     {
       label: 'Pause',
       type: 'checkbox',
@@ -660,8 +760,10 @@ ipcMain.handle('sources:get', () => ({
   hackerNews: config.hackerNews,
   youtube: config.youtube.map((c) => c.handle ?? c.id),
   outlets: config.outlets.map((o) => o.key ?? o.url),
-  knownOutlets: Object.keys(OUTLETS),
+  knownOutlets: Object.entries(OUTLET_GROUPS).map(([group, outlets]) => ({ group, names: Object.keys(outlets) })),
   trends: config.trends,
+  // The key itself never goes back to the form; it only learns whether one is saved.
+  xKeySaved: Boolean(config.xKey),
   boards: config.boards,
   perSource: config.perSource,
 }));
@@ -729,12 +831,26 @@ ipcMain.handle('sources:save', async (_e, input) => {
     geo,
     bluesky: Boolean(input.trends?.bluesky),
     mastodon: Boolean(input.trends?.mastodon),
+    x: Boolean(input.trends?.x),
   };
   const hackerNews = Boolean(input.hackerNews);
   if (!GEO.test(geo)) problems.push('Country must be a two-letter code, like US or GB');
-  const anyToggle = trends.google || trends.bluesky || trends.mastodon || hackerNews;
+  const newToken = String(input.xToken ?? '').trim();
+  if (trends.x && !newToken && !config.xKey) problems.push('X trends need your X API Bearer Token');
+  const anyToggle = trends.google || trends.bluesky || trends.mastodon || trends.x || hackerNews;
   const listed = subs.ok.length + boards.ok.length + channels.ok.length + outlets.ok.length;
   if (listed === 0 && !anyToggle) problems.push('Add at least one source');
+  // A blank key box keeps the saved key. A new key is checked by fetching the first list with it,
+  // which costs what any refresh costs and fills the ticker straight away. It goes last so a form
+  // that fails for another reason doesn't pay for a request.
+  let xChecked = null;
+  if (!problems.length && newToken) {
+    try {
+      xChecked = await deadline(fetchXTrends(newToken, geo, perSource), 'X trends');
+    } catch (e) {
+      problems.push(`X didn't accept the key: ${e.message}`);
+    }
+  }
   if (problems.length) return { ok: false, problems };
 
   const perSourceChanged = perSource !== config.perSource;
@@ -747,6 +863,10 @@ ipcMain.handle('sources:save', async (_e, input) => {
     boards: boards.ok,
     perSource,
   });
+  if (newToken) {
+    config.xKey = (await safeStorage.encryptStringAsync(newToken)).toString('base64');
+    cache.trends[xTrendKey()] = { items: xChecked, fetchedAt: Date.now() };
+  }
   saveConfig();
   [...errors.keys()]
     .filter((k) => !config.subreddits.some((s) => k === `r/${s}`) && !config.boards.some((b) => k === `/${b}/`))
@@ -764,6 +884,7 @@ ipcMain.handle('sources:save', async (_e, input) => {
   youtubeTick();
   outletsTick();
   trendsTick();
+  xTick();
   // The next Reddit request is the combined feed, so newly added subreddits arrive with it.
   combinedNext = true;
   scheduleReddit(lastRedditAt + REDDIT_GAP_MS - Date.now());
@@ -779,7 +900,8 @@ ipcMain.on('open', (_e, url) => {
   }
   // Only links the ticker itself is showing: a Google Trends topic opens its news article, which can be
   // on any site, so a fixed host list no longer fits. The page can't make the app open anything else.
-  if (u.protocol === 'https:' && openableUrls.has(url)) shell.openExternal(u.href);
+  // The open panel's headline counts too, since a refresh can take it off the ticker while you read.
+  if (u.protocol === 'https:' && (openableUrls.has(url) || preview?.item.url === url)) shell.openExternal(u.href);
 });
 
 ipcMain.on('shown', (_e, id) => {
@@ -788,8 +910,9 @@ ipcMain.on('shown', (_e, id) => {
   shownDirty = true;
 });
 
-ipcMain.on('menu', () => {
-  if (ticker) buildMenu().popup({ window: ticker });
+// Right-clicking a headline adds Dismiss to the top of the usual menu.
+ipcMain.on('menu', (_e, id) => {
+  if (ticker) buildMenu(typeof id === 'string' ? onTicker.get(id) : null).popup({ window: ticker });
 });
 
 let dragFrom = null;
@@ -806,6 +929,156 @@ ipcMain.on('drag:end', () => {
   const [x, y] = ticker.getPosition();
   config.floatPos[config.formFactor] = { x, y };
   saveConfig();
+});
+
+// ---- Hover panel: rest the mouse on a headline and its article or post opens beside the ticker.
+// One window, made on first use and hidden between previews. Like the ticker it never takes focus.
+const PANEL_W = 520;
+const PANEL_H = 440;
+const PANEL_GAP = 4; // keeps the ticker's edge visible between the two windows
+// After the mouse leaves both the headline and the panel. Long enough to cross the gap between
+// them, or cut a corner on the way up, without the panel closing.
+const PANEL_CLOSE_MS = 500;
+// Articles, comments and posts fetched for a panel are reused when it reopens within this time.
+const PREVIEW_KEEP_MS = 10 * 60_000;
+
+let panel = null;
+let panelLoaded = null; // resolves once panel.html has loaded
+let preview = null; // { item, got: {part: {loading} | {value} | {error}} } while a panel is open
+let overHeadline = null; // id of the headline under the mouse, as the ticker reports it
+let overPanel = false;
+let panelCloseTimer = null;
+const previewCache = new Map(); // `${part} ${key}` -> { at, value }
+
+function createPanel() {
+  panel = new BrowserWindow({
+    width: PANEL_W,
+    height: PANEL_H,
+    frame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: false,
+    show: false,
+    backgroundColor: '#0F2341',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true },
+  });
+  panelLoaded = new Promise((r) => panel.webContents.once('did-finish-load', r));
+  panel.loadFile(path.join(__dirname, 'renderer', 'panel.html'));
+  panel.on('closed', () => {
+    panel = null;
+  });
+}
+
+// One-row tickers put the panel over the headline, on whichever side of the bar has room: above a
+// band docked at the bottom, below one docked at the top. Tall ones put it beside the box, level
+// with the headline. rect is the headline's box inside the ticker window.
+function panelBounds(rect) {
+  const t = ticker.getBounds();
+  const wa = screen.getDisplayMatching(t).workArea;
+  const width = Math.min(PANEL_W, wa.width);
+  const height = Math.min(PANEL_H, wa.height);
+  let x;
+  let y;
+  if (FORM_FACTORS[config.formFactor].oneRow) {
+    const above = t.y - wa.y;
+    const below = wa.y + wa.height - (t.y + t.height);
+    x = t.x + rect.left;
+    y = above >= height + PANEL_GAP || above >= below ? t.y - height - PANEL_GAP : t.y + t.height + PANEL_GAP;
+  } else {
+    const left = t.x - wa.x;
+    const right = wa.x + wa.width - (t.x + t.width);
+    x = left >= width + PANEL_GAP || left >= right ? t.x - width - PANEL_GAP : t.x + t.width + PANEL_GAP;
+    y = t.y + rect.top;
+  }
+  return {
+    x: Math.round(clamp(x, wa.x, wa.x + wa.width - width)),
+    y: Math.round(clamp(y, wa.y, wa.y + wa.height - height)),
+    width,
+    height,
+  };
+}
+
+function sendPreview() {
+  panel.webContents.send('preview', { theme: config.theme, item: preview.item, ...previewView(preview.item, preview.got) });
+}
+
+async function openPreview(id, rect) {
+  const item = onTicker.get(id);
+  if (!item || !ticker) return;
+  clearTimeout(panelCloseTimer);
+  panelCloseTimer = null;
+  const current = { item, got: {} };
+  preview = current;
+  if (!panel) createPanel();
+  panel.setBounds(panelBounds(rect));
+  await panelLoaded;
+  if (preview !== current) return; // closed, or another headline's panel opened, while it loaded
+  for (const [part, key] of previewRequests(item)) {
+    const hit = previewCache.get(`${part} ${key}`);
+    if (hit && Date.now() - hit.at < PREVIEW_KEEP_MS) {
+      current.got[part] = { value: hit.value };
+      continue;
+    }
+    current.got[part] = { loading: true };
+    deadline(fetchPreviewPart(part, key, item), `${item.source} preview`).then(
+      (value) => {
+        const now = Date.now();
+        for (const [k, c] of previewCache) if (now - c.at > PREVIEW_KEEP_MS) previewCache.delete(k);
+        previewCache.set(`${part} ${key}`, { at: now, value });
+        return { value };
+      },
+      (e) => ({ error: e.message }),
+    ).then((state) => {
+      current.got[part] = state;
+      if (preview === current) sendPreview();
+    });
+  }
+  // Shown once the panel has drawn this headline (preview:drawn), so the last one never flashes up.
+  sendPreview();
+}
+
+function closePreview() {
+  clearTimeout(panelCloseTimer);
+  panelCloseTimer = null;
+  if (!preview) return;
+  preview = null;
+  overPanel = false;
+  panel?.hide();
+  ticker?.webContents.send('preview:open', null);
+}
+
+// The panel stays while the mouse is on its headline or on the panel itself.
+function previewHoverChanged() {
+  if (!preview) return;
+  if (overPanel || overHeadline === preview.item.id) {
+    clearTimeout(panelCloseTimer);
+    panelCloseTimer = null;
+  } else if (!panelCloseTimer) {
+    panelCloseTimer = setTimeout(closePreview, PANEL_CLOSE_MS);
+  }
+}
+
+ipcMain.on('preview:dwell', (_e, id, rect) => {
+  if (typeof id !== 'string' || !Number.isFinite(rect?.left) || !Number.isFinite(rect?.top)) return;
+  openPreview(id, rect);
+});
+ipcMain.on('preview:drawn', (_e, id) => {
+  if (!preview || preview.item.id !== id || panel.isVisible()) return;
+  panel.showInactive();
+  ticker?.webContents.send('preview:open', id);
+});
+ipcMain.on('preview:over', (_e, id) => {
+  overHeadline = typeof id === 'string' ? id : null;
+  previewHoverChanged();
+});
+ipcMain.on('preview:over-panel', (_e, inside) => {
+  overPanel = inside === true;
+  previewHoverChanged();
 });
 
 
@@ -836,6 +1109,57 @@ async function capture(crop) {
   return img.crop({ x: crop.fromRight ? width - w : 0, y: 0, width: w, height: Math.min(height, crop.h) });
 }
 
+// Hover panel, driven the way the mouse drives it: events in the ticker and the panel, timed in
+// real time. Then one panel per kind of source on the ticker, reported as numbers, with a capture
+// of the first that read an article (snap-panel.png beside the snap).
+async function snapPreviews() {
+  const tdbg = () => ticker.webContents.executeJavaScript('window.tickerDebug()');
+  const lead = (await tdbg()).firstOnTrack[0];
+  await ticker.webContents.executeJavaScript(`(() => {
+    document.getElementById('wrap').dispatchEvent(new MouseEvent('mouseenter'));
+    const el = [...document.querySelectorAll('#track .item')].find((e) => e.dataset.id === ${JSON.stringify(lead)});
+    el.querySelector('.hl').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+  })()`);
+  await sleep(1000);
+  const early = { open: Boolean(preview), dwelling: (await tdbg()).dwelling === lead };
+  await sleep(2600);
+  console.log(`dwell: at 1 s panel open ${early.open}, line filling ${early.dwelling}; at 3.6 s panel ${preview?.item.id === lead ? 'open' : 'NOT OPEN'}, `
+    + `visible ${panel?.isVisible()}, at ${JSON.stringify(panel?.getBounds())} beside ticker ${JSON.stringify(ticker.getBounds())}`);
+  // The mouse moves from the headline onto the panel: the panel stays and the ticker holds still.
+  await panel.webContents.executeJavaScript(`document.documentElement.dispatchEvent(new MouseEvent('mouseenter'))`);
+  await ticker.webContents.executeJavaScript(`document.getElementById('wrap').dispatchEvent(new MouseEvent('mouseleave'))`);
+  await sleep(300);
+  const a = await tdbg();
+  await sleep(1000);
+  const b = await tdbg();
+  console.log(`on the panel: open ${Boolean(preview)}, ticker held ${a.travelled === b.travelled}, headline marked ${b.previewOpen === lead}`);
+  await panel.webContents.executeJavaScript(`document.documentElement.dispatchEvent(new MouseEvent('mouseleave'))`);
+  await sleep(300);
+  const stillOpen = Boolean(preview);
+  await sleep(400);
+  console.log(`leaving both: open 0.3 s later ${stillOpen}, 0.7 s later ${Boolean(preview)}, visible ${panel.isVisible()}`);
+
+  const firstOfKind = new Map();
+  for (const it of onTicker.values()) if (!firstOfKind.has(it.kind)) firstOfKind.set(it.kind, it);
+  let captured = false;
+  for (const it of firstOfKind.values()) {
+    const started = Date.now();
+    await openPreview(it.id, { left: 40, top: 0 });
+    while ((Object.values(preview.got).some((g) => g.loading) || !panel.isVisible()) && Date.now() - started < 45_000) await sleep(200);
+    await sleep(300);
+    const d = await panel.webContents.executeJavaScript('window.panelDebug()');
+    console.log(`panel ${it.kind.padEnd(8)} ${String(Date.now() - started).padStart(5)} ms  sections ${JSON.stringify(d.sections)}  `
+      + `${d.paragraphs} blocks, ${d.chars} ch, scrolls ${d.scrolls}, face ${d.bodyFont}  "${d.status}"  ${it.title.slice(0, 50)}`);
+    if (!captured && preview.got.article?.value) {
+      const file = snapPath.replace(/\.png$/i, '-panel.png');
+      fs.writeFileSync(file, (await panel.webContents.capturePage()).toPNG());
+      console.log(`panel capture: ${file}`);
+      captured = true;
+    }
+    closePreview();
+  }
+}
+
 // npm run snap [-- --form=widget --dir=roll --theme=phosphor --speed=superfast --only=youtube,bluesky --sheet]
 // --sheet captures every theme into one image; without it, one capture plus a sources-window check.
 async function runSnap() {
@@ -845,6 +1169,20 @@ async function runSnap() {
   while (!ready(publish()) && Date.now() - started < 120_000) await sleep(500);
   const p = publish();
   console.log(`items=${p.items.length} waiting=${p.waiting.join(',') || '-'} errors=${JSON.stringify(p.errors)}`);
+  // Mixing: the longest stretch of one kind of source, the opening order, and nothing over a day
+  // old outside trends and most-viewed lists.
+  let run = 1;
+  let longest = { n: 1, kind: p.items[0]?.kind };
+  for (let i = 1; i < p.items.length; i++) {
+    run = p.items[i].kind === p.items[i - 1].kind ? run + 1 : 1;
+    if (run > longest.n) longest = { n: run, kind: p.items[i].kind };
+  }
+  const byViewsTitles = new Set(config.outlets.filter((o) => o.byViews).map((o) => o.title));
+  const tooOld = p.items.filter((it) => !['gtrends', 'bluesky', 'mastodon', 'x'].includes(it.kind) && !byViewsTitles.has(it.source)
+    && (it.activeAt ?? it.postedAt) != null && Date.now() - (it.activeAt ?? it.postedAt) > MAX_AGE_MS).length;
+  const unseenCount = p.items.findIndex((it) => shown.has(it.id));
+  console.log(`mix: longest run ${longest.n} (${longest.kind}), opens ${p.items.slice(0, 10).map((it) => it.kind).join(' ')}; `
+    + `over a day old: ${tooOld}; unseen first: ${unseenCount < 0 ? p.items.length : unseenCount} then ${p.items.length - (unseenCount < 0 ? p.items.length : unseenCount)} seen`);
   const oneRow = FORM_FACTORS[config.formFactor].oneRow;
   const crop = oneRow ? { w: 1100, h: BAND_H, fromRight: true } : { w: 420, h: 1000 };
 
@@ -888,6 +1226,15 @@ async function runSnap() {
   ].filter((t) => t >= before).length;
   const after = await ticker.webContents.executeJavaScript('window.tickerDebug()');
   console.log(`refresh now: ${refreshed} sources refetched, crawl restarted at ${after.firstOnTrack[0]}, offset ${after.offset}`);
+  // Dismiss the leading headline the way the right-click menu does (snap runs don't save it).
+  const target = after.firstOnTrack[0];
+  const menuLabel = buildMenu(onTicker.get(target)).items[0].label;
+  dismiss(target);
+  await sleep(300);
+  const gone = await ticker.webContents.executeJavaScript('window.tickerDebug()');
+  console.log(`dismiss: menu "${menuLabel}"; on track now ${gone.firstOnTrack[0]} at offset ${gone.offset}; `
+    + `still on track ${gone.firstOnTrack.includes(target)}, still published ${onTicker.has(target)}, list ${after.listLength} -> ${gone.listLength}`);
+  await snapPreviews();
   if (!FORM_FACTORS[config.formFactor].docks) {
     // Drag path without drag:end, which would save the position into the real config.
     const before = ticker.getPosition();
@@ -900,14 +1247,31 @@ async function runSnap() {
   await new Promise((r) => sourcesWin.webContents.once('did-finish-load', r));
   // The window isn't resizable, so every field must fit without scrolling.
   const fit = await sourcesWin.webContents.executeJavaScript(
-    // The body, not scrollHeight: scrollHeight never reads less than the window, hiding the spare room.
-    '({ content: Math.ceil(document.body.getBoundingClientRect().height), window: innerHeight })',
+    // The form fills in after load (an IPC round trip), and the list of named sites is part of its
+    // height, so wait for it. The body, not scrollHeight: scrollHeight never reads less than the
+    // window, hiding the spare room.
+    `new Promise((done) => {
+      const measure = () => document.getElementById('known-outlets').childElementCount
+        ? done({ content: Math.ceil(document.body.getBoundingClientRect().height), window: innerHeight })
+        : setTimeout(measure, 20);
+      measure();
+    })`,
   );
   console.log(`sources form: ${fit.content}px in a ${fit.window}px window${fit.content > fit.window ? ' (OVERFLOWS)' : ''}`);
   const rejected = await sourcesWin.webContents.executeJavaScript(
-    `window.ticker.getSources().then((c) => window.ticker.saveSources({ subreddits: 'r/ok_sub not-a-sub!', youtube: 'Reuters @AssociatedPress', boards: '/g/ toolong', perSource: 99 }).then((res) => ({ loaded: c, res })))`,
+    `window.ticker.getSources().then((c) => window.ticker.saveSources({ subreddits: 'r/ok_sub not-a-sub!', youtube: 'Reuters @AssociatedPress', boards: '/g/ toolong', perSource: 99, trends: { x: true } }).then((res) => ({ loaded: c, res })))`,
   );
   console.log(`sources: ${JSON.stringify(rejected)}`);
+  // The current sources, valid as they are, plus X with a made-up key: X refuses it (unbilled) and
+  // nothing may be saved.
+  const keyBefore = config.xKey;
+  const xRefused = await sourcesWin.webContents.executeJavaScript(
+    `window.ticker.getSources().then((c) => window.ticker.saveSources({
+      subreddits: c.subreddits.join(' '), hackerNews: c.hackerNews, youtube: c.youtube.join(' '), outlets: c.outlets.join(' '),
+      trends: { ...c.trends, x: true }, xToken: 'not-a-real-token', boards: c.boards.join(' '), perSource: c.perSource,
+    }))`,
+  );
+  console.log(`sources, X with a wrong key: ${JSON.stringify(xRefused)}; key ${config.xKey === keyBefore ? 'unchanged' : 'CHANGED'}`);
   app.quit();
 }
 
@@ -973,6 +1337,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     youtubeTick();
     outletsTick();
     trendsTick();
+    xTick();
     if (snapPath) runSnap();
   });
   // The ticker lives in the tray; closing the sources window must not quit it.

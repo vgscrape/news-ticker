@@ -30,6 +30,7 @@ label.check { display: flex; align-items: center; gap: calc(var(--step) * 2); ma
 label.check input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--fresh); }
 /* A checkbox that is a whole source on its own gets the gap the textarea sections have. */
 label.check.solo { margin-top: calc(var(--step) * 4); }
+#xToken { display: block; width: 100%; box-sizing: border-box; margin-top: calc(var(--step) * 1.5); }
 #geo { width: 3ch; padding: calc(var(--step) * 0.5) calc(var(--step) * 1.5); text-transform: uppercase; }
 
 button:disabled { opacity: 0.6; cursor: progress; }
@@ -47,6 +48,10 @@ input { width: 6ch; }
 textarea:focus, input:focus { outline: 2px solid var(--fresh); outline-offset: -1px; }
 
 .hint { margin: calc(var(--step) * 1.5) 0 0; color: var(--muted); font-size: 13px; }
+/* Group name in its own column so each list of names wraps under itself, not under the label. */
+#known-outlets { display: grid; grid-template-columns: max-content 1fr; column-gap: calc(var(--step) * 2); row-gap: var(--step); }
+#known-outlets dt { color: var(--text); }
+#known-outlets dd { margin: 0; }
 
 #problems { margin: calc(var(--step) * 3) 0 0; color: var(--fresh); white-space: pre-line; }
 #problems:empty { display: none; }

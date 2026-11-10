@@ -1,0 +1,46 @@
+/* What the ticker and its hover panel both draw: the theme's surface texture and the source chips.
+   Colors and type come from themes.css. */
+
+/* The theme's surface texture (LED gaps, scanlines, flap hinge) sits over everything but takes no clicks. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--overlay);
+  background-size: var(--overlay-size);
+}
+
+[data-theme="interstate"] body::before {
+  content: "";
+  position: fixed;
+  inset: 3px;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px solid #FFFFFF;
+  border-radius: 6px;
+}
+
+.tag {
+  flex: none;
+  padding: 0 calc(var(--step) * 1.5);
+  border-radius: var(--radius);
+  font-size: var(--tag-size);
+  font-weight: var(--bold);
+  line-height: 1.45;
+  letter-spacing: var(--tracking);
+}
+.tag.reddit { background: var(--reddit-bg); color: var(--reddit-fg); }
+.tag.chan { background: var(--chan-bg); color: var(--chan-fg); }
+.tag.youtube { background: var(--yt-bg); color: var(--yt-fg); }
+.tag.trend { background: var(--trend-bg); color: var(--trend-fg); }
+/* Themes with no tag fill show the board as an outlined box, like the inverse/outline pair on a terminal. */
+[data-theme="phosphor"] .tag.chan { box-shadow: inset 0 0 0 1px var(--chan-fg); }
+
+.meta {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--meta-size);
+  letter-spacing: var(--tracking);
+}

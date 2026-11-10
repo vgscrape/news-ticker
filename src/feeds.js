@@ -12,10 +12,11 @@ const BOARD_NAME = /^[a-z0-9]{1,4}$/;
 
 const REDDIT_HOSTS = /(^|\.)(reddit\.com|redd\.it)$/;
 
-// 4chan ranking: replies per hour since the thread was made. Raw reply count
-// favours day-old threads; the rate surfaces what people are piling into now.
-// The age floor stops a 3-minute-old thread with 4 replies scoring 80/h.
-const RANK_AGE_FLOOR_H = 0.5;
+// 4chan ranking: replies per hour lately (see rankThreads). Replies per hour since the thread was
+// made favoured week-old general threads on slow boards: on /news/ on 10 Nov 2026, 143 of 150
+// threads were over 4 days old and its top 10 included one with no reply for 13 days.
+// The floor stops 5 replies in the last minute scoring 300/h.
+const RANK_SPAN_FLOOR_H = 0.5;
 const RANK_MIN_REPLIES = 5;
 
 function decodeEntities(s) {
@@ -39,6 +40,37 @@ function asArray(x) {
   if (x == null) return [];
   return Array.isArray(x) ? x : [x];
 }
+
+// ---- Text the hover panel can show without another request. A feed's own HTML becomes plain
+// paragraphs: block tags and line breaks split it, then each piece is stripped to text. The panel
+// only ever sets text, so nothing from a feed is rendered as HTML.
+// 6000 characters is a long Reddit post or about 3 minutes of reading; the item is kept in
+// cache.json, so the cap also bounds that file.
+const PREVIEW_MAX_CHARS = 6000;
+const BLOCK_TAG = /<\/?(?:p|li|h[1-6]|blockquote|pre|div|tr|table|ul|ol)\b[^>]*>|<br\s*\/?>/gi;
+
+function paragraphs(html, maxChars = PREVIEW_MAX_CHARS) {
+  const out = [];
+  let used = 0;
+  for (const piece of String(html).split(BLOCK_TAG)) {
+    const text = stripHtml(piece);
+    if (!text) continue;
+    if (used + text.length > maxChars) {
+      out.push(`${text.slice(0, Math.max(0, maxChars - used)).trimEnd()}…`);
+      break;
+    }
+    out.push(text);
+    used += text.length;
+  }
+  return out;
+}
+
+// A feed's one-line description, used in the panel when the article itself can't be fetched.
+const SUMMARY_MAX_CHARS = 600;
+const summaryOf = (html) => {
+  const text = stripHtml(String(html ?? ''));
+  return text ? text.slice(0, SUMMARY_MAX_CHARS) : null;
+};
 
 // Reddit answers 403 to Node's built-in fetch while the same request (same URL, same honest
 // User-Agent) from curl or Electron's Chromium network stack gets 200, so the app swaps in net.fetch.
@@ -91,6 +123,8 @@ function parseRedditFeed(text, names) {
       const host = new URL(decodeEntities(linked[1])).hostname.replace(/^www\./, '');
       if (!REDDIT_HOSTS.test(host)) domain = host;
     }
+    // A text post's body sits between Reddit's SC_OFF/SC_ON markers (checked 10 Nov 2026).
+    const body = html.match(/<div class="md">([\s\S]*?)<\/div>\s*<!-- SC_ON -->/)?.[1];
     const list = groups.get(name);
     list.push({
       id: `reddit:${e.id}`,
@@ -99,9 +133,12 @@ function parseRedditFeed(text, names) {
       title: decodeEntities(String(e.title)).trim(),
       url: asArray(e.link)[0].href,
       domain,
+      // The submitted article, for the hover panel; the headline itself opens the discussion.
+      link: domain ? decodeEntities(linked[1]) : null,
       rank: list.length + 1,
       postedAt: Date.parse(e.published),
       replies: null,
+      preview: body ? { paragraphs: paragraphs(body) } : null,
     });
   }
   return groups;
@@ -155,6 +192,8 @@ function parseYoutubeFeed(doc, channel, limit) {
     .map((e, i) => {
       const videoId = String(e['yt:videoId']);
       const views = Number(e['media:group']?.['media:community']?.['media:statistics']?.views);
+      // Plain text with newlines; turned into breaks so it splits like the HTML sources.
+      const description = textOf(e['media:group']?.['media:description']);
       return {
         id: `youtube:${videoId}`,
         kind: 'youtube',
@@ -166,6 +205,7 @@ function parseYoutubeFeed(doc, channel, limit) {
         postedAt: Date.parse(e.published),
         replies: null,
         views: Number.isFinite(views) ? views : null,
+        preview: description ? { paragraphs: paragraphs(description.replace(/\n/g, '<br>')) } : null,
       };
     });
 }
@@ -174,8 +214,8 @@ async function fetchYoutube(channel, limit) {
   return parseYoutubeFeed(await fetchYoutubeFeed(channel.id), channel, limit);
 }
 
-// ---- Trending topics. Neither is X: X's trends are behind its paid API, and the sites that
-// republish them forbid automated collection in their terms. These two are published for clients.
+// ---- Trending topics. Google's and Bluesky's are free and published for clients; X's (below) only
+// come through its paid API.
 
 const GEO = /^[A-Z]{2}$/;
 
@@ -189,7 +229,8 @@ async function fetchGoogleTrends(geo, limit) {
     .slice(0, limit)
     .map((it, i) => {
       const topic = decodeEntities(String(it.title)).trim();
-      const news = asArray(it['ht:news_item'])[0];
+      const newsItems = asArray(it['ht:news_item']);
+      const news = newsItems[0];
       const newsUrl = news ? String(news['ht:news_item_url'] ?? '') : '';
       return {
         id: `gtrends:${geo}:${topic.toLowerCase()}`,
@@ -203,6 +244,13 @@ async function fetchGoogleTrends(geo, limit) {
         postedAt: Date.parse(it.pubDate),
         replies: null,
         searches: String(it['ht:approx_traffic'] ?? '') || null,
+        // The panel lists the topic's related headlines (up to 3 in the feed), then the first one's text.
+        preview: {
+          related: newsItems.slice(0, 3).map((n) => ({
+            title: decodeEntities(String(n['ht:news_item_title'] ?? '')).trim(),
+            source: decodeEntities(String(n['ht:news_item_source'] ?? '')).trim(),
+          })).filter((n) => n.title),
+        },
       };
     });
 }
@@ -230,7 +278,68 @@ async function fetchBlueskyTrends(limit) {
       postedAt: Date.parse(t.startedAt),
       replies: null,
       posts: Number.isFinite(t.postCount) ? t.postCount : null,
+      // The trend's page is a feed generator (/profile/{did}/feed/{rkey}); the hover panel reads its
+      // top posts through getFeed, which takes the same feed as an at:// address.
+      feed: blueskyFeedUri(t.link),
     }));
+}
+
+function blueskyFeedUri(link) {
+  const m = link.match(/^\/profile\/([^/]+)\/feed\/([^/]+)$/);
+  return m ? `at://${m[1]}/app.bsky.feed.generator/${m[2]}` : null;
+}
+
+// X's trends come only from its own API, which bills the caller's developer account per request,
+// so the user supplies their own app Bearer Token. The free sites that republish X's trends copy
+// that same API, and getdaytrends' terms forbid automated extraction (checked 10 Nov 2026).
+// X names places by Yahoo WOEID; these three are the countries its trends docs list. Any other
+// country code gets the worldwide list.
+const X_WOEID = { US: 23424977, GB: 23424975, JP: 23424856 };
+const X_WORLDWIDE = 1;
+const xWoeid = (geo) => X_WOEID[geo] ?? X_WORLDWIDE;
+const xLabel = (geo) => (geo === 'US' ? 'X' : X_WOEID[geo] ? `X ${geo}` : 'X worldwide');
+
+async function fetchXTrends(token, geo, limit) {
+  const res = await get(
+    `https://api.x.com/2/trends/by/woeid/${xWoeid(geo)}?max_trends=${Math.min(limit, 50)}&trend.fields=trend_name,tweet_count`,
+    { Authorization: `Bearer ${token}` },
+  );
+  const text = await res.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error(`X trends: HTTP ${res.status}, not JSON`);
+  }
+  // Errors come as problem+json ({title, detail}) or as {code, message}; X's own wording says
+  // which it is (a refused key, credits run out), so it goes on the ticker as given.
+  if (!res.ok) throw new Error(`X trends: HTTP ${res.status} ${body.detail ?? body.title ?? body.message ?? ''}`.trim());
+  if (!Array.isArray(body.data)) throw new Error('X trends: unexpected response shape');
+  return parseXTrends(body.data, geo, limit);
+}
+
+// X gives no start time for a trend, so there's no age to show; tweet_count is missing on some.
+function parseXTrends(trends, geo, limit) {
+  const woeid = xWoeid(geo);
+  return trends
+    .filter((t) => typeof t.trend_name === 'string' && t.trend_name.trim())
+    .slice(0, limit)
+    .map((t, i) => {
+      const name = t.trend_name.trim();
+      return {
+        id: `x:${woeid}:${name.toLowerCase()}`,
+        kind: 'x',
+        source: xLabel(geo),
+        title: name,
+        context: null,
+        url: `https://x.com/search?q=${encodeURIComponent(name)}`,
+        domain: null,
+        rank: i + 1,
+        postedAt: null,
+        replies: null,
+        posts: Number.isFinite(t.tweet_count) ? t.tweet_count : null,
+      };
+    });
 }
 
 // ---- Hacker News: the official API (hacker-news.firebaseio.com) lists the front page in HN's own
@@ -241,6 +350,8 @@ const HN_ITEM_PAGE = 'https://news.ycombinator.com/item?id=';
 const HN_HOST = /(^|\.)ycombinator\.com$/;
 // YC job ads sit in the front-page list (about one per 30) and are dropped, so a few extra are fetched.
 const HN_SPARE = 3;
+// The hover panel shows this many; each is one more request to HN's API, made only when it opens.
+const HN_TOP_COMMENTS = 3;
 
 async function fetchHackerNews(limit) {
   const res = await get('https://hacker-news.firebaseio.com/v0/topstories.json');
@@ -269,10 +380,16 @@ function parseHnStories(stories, limit) {
         title: String(s.title).trim(),
         url: `${HN_ITEM_PAGE}${s.id}`,
         domain: host && !HN_HOST.test(host) ? host : null,
+        // The linked article, for the hover panel; the headline itself opens the discussion.
+        link: host && !HN_HOST.test(host) ? s.url : null,
         rank: i + 1,
         postedAt: s.time * 1000,
         replies: s.descendants ?? 0,
         points: s.score,
+        // Ask HN and some Show HN posts carry their own text.
+        preview: s.text ? { paragraphs: paragraphs(s.text) } : null,
+        // kids is in HN's own display order, so the first few are the top comments.
+        kids: (s.kids ?? []).slice(0, HN_TOP_COMMENTS),
       };
     });
 }
@@ -311,39 +428,71 @@ function parseMastodonLinks(links, limit) {
         postedAt: Number.isFinite(posted) ? posted : null,
         replies: null,
         posts: asArray(l.history).slice(0, 2).reduce((n, d) => n + Number(d.uses), 0),
+        preview: { summary: summaryOf(l.description) },
       };
     });
 }
 
 // ---- News sites: outlets' own RSS or Atom feeds. The named ones were checked on 10 Nov 2026: each
-// had a headline under 2 hours old (ProPublica: 8 h) and its first article opened as reader-view
-// text. CNN's RSS is left out (newest item about 3½ years old) and AP has no public feed.
-const OUTLETS = {
-  bbc: { title: 'BBC News', url: 'https://feeds.bbci.co.uk/news/rss.xml' },
-  'bbc-world': { title: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
-  'guardian-world': { title: 'Guardian World', url: 'https://www.theguardian.com/world/rss' },
-  'guardian-us': { title: 'Guardian US', url: 'https://www.theguardian.com/us-news/rss' },
-  nyt: { title: 'New York Times', url: 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml' },
-  // Ranked by today's readers, not by date, so its articles' own ages don't matter: on 10 Nov 2026,
-  // 7 of its 8 were over 2 days old and would have been dropped by the age cutoff below.
-  'nyt-most-viewed': { title: 'NYT Most Viewed', url: 'https://rss.nytimes.com/services/xml/rss/nyt/MostViewed.xml', byViews: true },
-  abc: { title: 'ABC News', url: 'https://abcnews.go.com/abcnews/topstories' },
-  cbs: { title: 'CBS News', url: 'https://www.cbsnews.com/latest/rss/main' },
-  npr: { title: 'NPR', url: 'https://feeds.npr.org/1001/rss.xml' },
-  aljazeera: { title: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
-  politico: { title: 'Politico', url: 'https://rss.politico.com/politics-news.xml' },
-  nbc: { title: 'NBC News', url: 'https://feeds.nbcnews.com/nbcnews/public/news' },
-  techmeme: { title: 'Techmeme', url: 'https://www.techmeme.com/feed.xml' },
-  verge: { title: 'The Verge', url: 'https://www.theverge.com/rss/index.xml' },
-  ars: { title: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index' },
-  propublica: { title: 'ProPublica', url: 'https://www.propublica.org/feeds/propublica/main' },
+// had a headline under 3 hours old (ProPublica: 8 h, GamesIndustry.biz: 5 h) and its first article
+// opened as reader-view text. Left out: CNN's RSS (newest item about 3½ years old), AP (no public
+// feed), Videocardz (answers 403) and Tom's Hardware (reader view kept under 600 characters of an
+// article). Grouped so the sources window can list the names by subject.
+const OUTLET_GROUPS = {
+  News: {
+    bbc: { title: 'BBC News', url: 'https://feeds.bbci.co.uk/news/rss.xml' },
+    'bbc-world': { title: 'BBC World', url: 'https://feeds.bbci.co.uk/news/world/rss.xml' },
+    'guardian-world': { title: 'Guardian World', url: 'https://www.theguardian.com/world/rss' },
+    'guardian-us': { title: 'Guardian US', url: 'https://www.theguardian.com/us-news/rss' },
+    nyt: { title: 'New York Times', url: 'https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml' },
+    // Ranked by today's readers, not by date, so its articles' own ages don't matter: on 10 Nov 2026,
+    // 7 of its 8 were over 2 days old and would have been dropped by the age cutoff below.
+    'nyt-most-viewed': { title: 'NYT Most Viewed', url: 'https://rss.nytimes.com/services/xml/rss/nyt/MostViewed.xml', byViews: true },
+    abc: { title: 'ABC News', url: 'https://abcnews.go.com/abcnews/topstories' },
+    cbs: { title: 'CBS News', url: 'https://www.cbsnews.com/latest/rss/main' },
+    nbc: { title: 'NBC News', url: 'https://feeds.nbcnews.com/nbcnews/public/news' },
+    npr: { title: 'NPR', url: 'https://feeds.npr.org/1001/rss.xml' },
+    aljazeera: { title: 'Al Jazeera', url: 'https://www.aljazeera.com/xml/rss/all.xml' },
+    politico: { title: 'Politico', url: 'https://rss.politico.com/politics-news.xml' },
+    propublica: { title: 'ProPublica', url: 'https://www.propublica.org/feeds/propublica/main' },
+  },
+  Tech: {
+    techmeme: { title: 'Techmeme', url: 'https://www.techmeme.com/feed.xml' },
+    verge: { title: 'The Verge', url: 'https://www.theverge.com/rss/index.xml' },
+    ars: { title: 'Ars Technica', url: 'https://feeds.arstechnica.com/arstechnica/index' },
+    wired: { title: 'Wired', url: 'https://www.wired.com/feed/rss' },
+    engadget: { title: 'Engadget', url: 'https://www.engadget.com/rss.xml' },
+    techcrunch: { title: 'TechCrunch', url: 'https://techcrunch.com/feed/' },
+    '9to5mac': { title: '9to5Mac', url: 'https://9to5mac.com/feed/' },
+    tomsguide: { title: "Tom's Guide", url: 'https://www.tomsguide.com/feeds/all' },
+    techpowerup: { title: 'TechPowerUp', url: 'https://www.techpowerup.com/rss/news' },
+  },
+  Games: {
+    pcgamer: { title: 'PC Gamer', url: 'https://www.pcgamer.com/rss/' },
+    rps: { title: 'Rock Paper Shotgun', url: 'https://www.rockpapershotgun.com/feed' },
+    pcgamesn: { title: 'PCGamesN', url: 'https://www.pcgamesn.com/mainrss.xml' },
+    eurogamer: { title: 'Eurogamer', url: 'https://www.eurogamer.net/feed' },
+    ign: { title: 'IGN', url: 'https://feeds.feedburner.com/ign/all' },
+    gamespot: { title: 'GameSpot', url: 'https://www.gamespot.com/feeds/mashup/' },
+    polygon: { title: 'Polygon', url: 'https://www.polygon.com/rss/index.xml' },
+    kotaku: { title: 'Kotaku', url: 'https://kotaku.com/rss' },
+    vgc: { title: 'VGC', url: 'https://www.videogameschronicle.com/feed/' },
+    gamesindustry: { title: 'GamesIndustry.biz', url: 'https://www.gamesindustry.biz/feed' },
+    gematsu: { title: 'Gematsu', url: 'https://www.gematsu.com/feed' },
+    nintendolife: { title: 'Nintendo Life', url: 'https://www.nintendolife.com/feeds/latest' },
+  },
 };
+const OUTLETS = Object.assign({}, ...Object.values(OUTLET_GROUPS));
+
+// The ticker is for today: headlines over a day old are left out everywhere (main.js applies it to
+// every source but trends). On 10 Nov 2026 the cache held Reddit posts up to 52 h old and 4chan
+// threads up to 17 days old. Feeds that are cut here can still fill their quota with fresher items.
+const MAX_AGE_MS = 24 * 3600_000;
 
 // Feed order is kept, not re-sorted by time: BBC, NYT, ABC and the Guardian list stories in their
 // own editorial order (checked 10 Nov 2026), which says more about importance than publish time.
 // Some feeds keep days-old stories near the top (the Guardian's world feed had 15 of 45 over 2 days
-// old), so those are dropped: 2 days is also how long the ticker remembers what you've seen.
-const OUTLET_MAX_AGE_MS = 48 * 3600_000;
+// old), so the age limit is applied before taking the first few.
 
 // Accepts a name from OUTLETS or an http(s) feed link. Returns {key} | {url} | null.
 function parseOutletRef(raw) {
@@ -362,7 +511,7 @@ function feedDoc(text) {
   if (doc.rss) {
     return {
       title: textOf(doc.rss.channel?.title),
-      entries: asArray(doc.rss.channel?.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i.pubDate ?? i['dc:date'] })),
+      entries: asArray(doc.rss.channel?.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i.pubDate ?? i['dc:date'], summary: textOf(i.description) })),
     };
   }
   if (doc.feed) {
@@ -371,7 +520,7 @@ function feedDoc(text) {
       entries: asArray(doc.feed.entry).map((e) => {
         const links = asArray(e.link);
         const link = (links.find((l) => !l.rel || l.rel === 'alternate') ?? links[0])?.href;
-        return { title: textOf(e.title), link: String(link ?? ''), date: e.published ?? e.updated };
+        return { title: textOf(e.title), link: String(link ?? ''), date: e.published ?? e.updated, summary: textOf(e.summary ?? e.content) };
       }),
     };
   }
@@ -379,7 +528,7 @@ function feedDoc(text) {
     const rdf = doc['rdf:RDF'];
     return {
       title: textOf(rdf.channel?.title),
-      entries: asArray(rdf.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i['dc:date'] })),
+      entries: asArray(rdf.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i['dc:date'], summary: textOf(i.description) })),
     };
   }
   throw new Error('not an RSS or Atom feed');
@@ -419,7 +568,7 @@ function parseOutletFeed(entries, outlet, limit, now) {
     const posted = Date.parse(e.date);
     const key = title.toLowerCase();
     if (!title || !/^https:\/\//.test(e.link) || seen.has(key) || seen.has(e.link)) continue;
-    if (!outlet.byViews && Number.isFinite(posted) && now - posted > OUTLET_MAX_AGE_MS) continue;
+    if (!outlet.byViews && Number.isFinite(posted) && now - posted > MAX_AGE_MS) continue;
     seen.add(key);
     seen.add(e.link);
     items.push({
@@ -432,6 +581,7 @@ function parseOutletFeed(entries, outlet, limit, now) {
       rank: items.length + 1,
       postedAt: Number.isFinite(posted) ? posted : null,
       replies: null,
+      preview: { summary: summaryOf(e.summary) },
     });
     if (items.length === limit) break;
   }
@@ -456,16 +606,21 @@ async function fetchBoard(board, limit, cached) {
   return { threads, lastModified, items: rankThreads(board, threads, limit, Date.now()) };
 }
 
+// The catalog carries each thread's last 5 replies with their times, so the rate is those replies
+// over the time since the oldest of them: how fast the thread is moving now. A thread with no reply
+// in the last day is left out, however old the thread itself is.
 function rankThreads(board, threads, limit, now) {
   return threads
-    .filter((t) => !t.sticky && !t.closed && t.replies >= RANK_MIN_REPLIES)
+    .filter((t) => !t.sticky && !t.closed && t.replies >= RANK_MIN_REPLIES && t.last_replies?.length)
     .map((t) => {
-      const ageH = Math.max((now / 1000 - t.time) / 3600, RANK_AGE_FLOOR_H);
-      return { t, rate: t.replies / ageH };
+      const times = t.last_replies.map((r) => r.time);
+      const spanH = Math.max((now / 1000 - Math.min(...times)) / 3600, RANK_SPAN_FLOOR_H);
+      return { t, rate: times.length / spanH, activeAt: Math.max(...times) * 1000 };
     })
+    .filter(({ activeAt }) => now - activeAt <= MAX_AGE_MS)
     .sort((a, b) => b.rate - a.rate)
     .slice(0, limit)
-    .map(({ t }, i) => ({
+    .map(({ t, activeAt }, i) => ({
       id: `4chan:${board}:${t.no}`,
       kind: '4chan',
       source: `/${board}/`,
@@ -474,7 +629,13 @@ function rankThreads(board, threads, limit, now) {
       domain: null,
       rank: i + 1,
       postedAt: t.time * 1000,
+      activeAt,
       replies: t.replies,
+      // For the hover panel: the opening post and the replies the catalog already carries.
+      preview: {
+        paragraphs: paragraphs(t.com ?? ''),
+        replies: t.last_replies.map((r) => stripHtml(r.com ?? '')).filter(Boolean),
+      },
     }))
     .filter((it) => it.title.length > 0);
 }
@@ -487,9 +648,49 @@ function interleave(lists) {
   return out;
 }
 
+// Sources of one kind (six subreddits, five news sites) take turns among themselves first, so they
+// count as one share rather than six. The kinds are then spread through the ticker in proportion
+// to their headline counts by smooth weighted round-robin, the method nginx uses to spread requests
+// over servers: each step every kind gains credit equal to its count, the one with the most goes
+// next and pays back the total. Plain SWRR repeats in cycles that both end and start with the
+// biggest kind (Reddit twice in a row every 39 headlines at 10 Nov 2026's shares), so the kind that
+// just went sits out a step when another kind is owed one (has credit); it keeps its credit and
+// goes next. Sitting out when nobody is owed would use up the small kinds early and leave the big
+// one to run on alone at the end.
+function mix(lists) {
+  const byKind = new Map();
+  for (const l of lists) {
+    if (!l.length) continue;
+    if (!byKind.has(l[0].kind)) byKind.set(l[0].kind, []);
+    byKind.get(l[0].kind).push(l);
+  }
+  const streams = [...byKind.values()].map(interleave);
+  const total = streams.reduce((n, s) => n + s.length, 0);
+  const credit = streams.map(() => 0);
+  const taken = streams.map(() => 0);
+  const left = (i) => taken[i] < streams[i].length;
+  const out = [];
+  let last = -1;
+  for (let step = 0; step < total; step++) {
+    for (let i = 0; i < streams.length; i++) credit[i] += streams[i].length;
+    const sitOut = streams.some((_, i) => i !== last && left(i) && credit[i] > 0) ? last : -1;
+    let best = -1;
+    for (let i = 0; i < streams.length; i++) {
+      if (!left(i) || i === sitOut) continue;
+      if (best < 0 || credit[i] > credit[best]) best = i;
+    }
+    credit[best] -= total;
+    last = best;
+    out.push(streams[best][taken[best]++]);
+  }
+  return out;
+}
+
 module.exports = {
   setFetch,
+  get,
   REQUEST_TIMEOUT_MS,
+  paragraphs,
   SUBREDDIT_NAME,
   BOARD_NAME,
   fetchSubreddit,
@@ -502,10 +703,15 @@ module.exports = {
   GEO,
   fetchGoogleTrends,
   fetchBlueskyTrends,
+  xWoeid,
+  xLabel,
+  fetchXTrends,
+  parseXTrends,
   fetchHackerNews,
   parseHnStories,
   fetchMastodonLinks,
   parseMastodonLinks,
+  OUTLET_GROUPS,
   OUTLETS,
   parseOutletRef,
   feedDoc,
@@ -515,5 +721,7 @@ module.exports = {
   fetchBoard,
   rankThreads,
   interleave,
+  mix,
+  MAX_AGE_MS,
   stripHtml,
 };

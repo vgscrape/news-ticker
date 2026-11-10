@@ -1,0 +1,146 @@
+/* The hover panel: one headline's article or post, drawn in the ticker's current theme. Every color,
+   face and size is a theme variable from themes.css, so each theme's panel reads as part of its
+   ticker. The headline keeps the theme's --case; article text never does, since a page of capitals
+   is hard to read. */
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--band);
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border: 1px solid var(--rule);
+  color: var(--text);
+  font-family: var(--face);
+  text-shadow: var(--glow);
+  user-select: none;
+  cursor: default;
+}
+
+/* A split-flap hinge belongs to a flap; the panel is a page, not a flap. */
+[data-theme="departures"] body::after { content: none; }
+
+#scroller {
+  flex: 1;
+  overflow-y: auto;
+  padding: calc(var(--step) * 4) calc(var(--step) * 5) calc(var(--step) * 2);
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted) transparent;
+}
+
+#head {
+  padding-bottom: calc(var(--step) * 4);
+  margin-bottom: calc(var(--step) * 4);
+  border-bottom: 1px solid var(--rule);
+}
+.line1 {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 2);
+  margin-bottom: calc(var(--step) * 2.5);
+}
+#title {
+  margin: 0;
+  color: var(--hl);
+  font-size: calc(var(--hl-size) * 1.3);
+  font-weight: var(--bold);
+  line-height: 1.2;
+  text-transform: var(--case);
+  letter-spacing: var(--tracking);
+}
+#context {
+  margin: calc(var(--step) * 2) 0 0;
+  color: var(--muted);
+  font-size: var(--meta-size);
+  line-height: 1.35;
+}
+#context:empty { display: none; }
+
+/* ---- the text: the theme's headline size at regular weight ---- */
+
+#sections {
+  font-size: var(--hl-size);
+  font-weight: 400;
+  line-height: 1.45;
+}
+section + section { margin-top: calc(var(--step) * 6); }
+p, ul, pre, blockquote { margin: 0 0 calc(var(--step) * 3); }
+ul { padding-left: calc(var(--step) * 5); }
+h3 {
+  margin: calc(var(--step) * 5) 0 calc(var(--step) * 2);
+  color: var(--hl);
+  font-size: inherit;
+  font-weight: var(--bold);
+}
+blockquote {
+  padding-left: calc(var(--step) * 3);
+  border-left: 2px solid var(--rule);
+}
+pre {
+  font-size: var(--meta-size);
+  white-space: pre-wrap;
+}
+
+/* Section labels (Top comments, Latest replies) and notes sit in the meta style, like the ticker's
+   source and age text. */
+h2, .note, .by {
+  color: var(--muted);
+  font-size: var(--meta-size);
+  letter-spacing: var(--tracking);
+}
+h2 {
+  margin: 0 0 calc(var(--step) * 2);
+  font-weight: var(--bold);
+}
+.note { margin: 0; }
+
+/* Comments, replies and posts are divided by the theme's rule, as stories are on a tall ticker. */
+.entry {
+  padding: calc(var(--step) * 3) 0;
+  border-top: 1px solid var(--rule);
+}
+.entry p:last-child { margin-bottom: 0; }
+.by {
+  margin-bottom: var(--step);
+  font-weight: var(--bold);
+}
+
+/* ---- footer: where the text came from, and the way out to the browser ---- */
+
+#foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--step) * 3);
+  padding: calc(var(--step) * 2) calc(var(--step) * 5);
+  border-top: 1px solid var(--rule);
+}
+#status {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--meta-size);
+  letter-spacing: var(--tracking);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* The panel's one control wears the time panel's colors: the other part of the ticker you click. */
+#open {
+  flex: none;
+  padding: var(--step) calc(var(--step) * 3);
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--stamp-bg);
+  color: var(--stamp-fg);
+  font: inherit;
+  font-size: var(--meta-size);
+  font-weight: var(--bold);
+  letter-spacing: var(--tracking);
+  cursor: pointer;
+}

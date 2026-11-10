@@ -1,6 +1,6 @@
 # Design
 
-A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme. Newer sources join the group they belong to rather than adding a fifth color: Hacker News takes the Reddit chip (both are vote-ranked link sites, and HN's own orange is Reddit's in Newsroom), news outlets take the YouTube chip (both are publishers: the default channels are AP and Reuters), and Mastodon's trending links take the trending chip.
+A headline display that sits over other windows all day: calm, dense, never flashing. Every theme is taken from a real ticker or news surface, and every theme leads each headline with a source tag, so you can tell Reddit, YouTube, trending topics and 4chan apart at a glance. Each theme picks its four tag colors to stay distinct from one another inside that theme. Newer sources join the group they belong to rather than adding a fifth color: Hacker News takes the Reddit chip (both are vote-ranked link sites, and HN's own orange is Reddit's in Newsroom), news outlets take the YouTube chip (both are publishers: the default channels are AP and Reuters), and Mastodon's trending links and X's trends take the trending chip.
 
 ## Themes
 
@@ -34,3 +34,12 @@ Floating windows move by dragging the time panel. Tall windows never crawl, beca
 - No drop shadows. Glow appears only on the two light-emitting themes (LED, phosphor).
 - Trending topics are bare phrases, so each carries a context line in the muted color: a related headline for Google, a description for Bluesky.
 - Motion is constant speed only. Hover pauses, and the wheel scrubs forward. A one-row roll holds each headline 1.6–6 s, depending on speed.
+
+## Hover panel
+
+- 520×440, over the headline above a one-row ticker (below one docked at the top), and level with it beside a sidebar or widget, 4 px from the ticker's edge.
+- It wears the current theme: band color, face, glow, surface texture, chip colors and rules (`src/renderer/panel.css`). Departures leaves out its hinge line, which belongs to a flap.
+- The headline keeps the theme's case at 1.3× its headline size. Article text is sentence case at the theme's headline size in regular weight, because a page of capitals is hard to read.
+- Section labels, bylines and the status line use the meta style. Comments, replies and posts are divided by the theme's rule, like stories on a tall ticker.
+- Open in browser, the panel's one control, takes the time panel's colors.
+- Resting on a headline fills a 2 px line in the headline color under it over the 3 s dwell; it stays full while that headline's panel is open. It replaced the hover underline.
