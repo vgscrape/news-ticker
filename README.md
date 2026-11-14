@@ -13,6 +13,7 @@ npm start
 - Rest the mouse on a headline for 3 seconds and a panel opens beside the ticker with the article or post behind it; the wheel scrolls it. A line fills under the headline while you wait, and moving off cancels it. The panel stays while the mouse is on the headline or the panel, and closes half a second after leaving both. Its Open in browser button does what clicking the headline does.
 - Right-click it, or the tray icon, for:
   - **Dismiss** (when you right-click a headline): removes it from the ticker for good.
+  - **Always on top**: on by default. Turned off, other windows can cover the ticker; click the tray icon to bring it back to the front.
   - **Theme**: ten looks, listed in `DESIGN.md`.
   - **Form factor**: band across the screen, mini bar, sidebar, or widget.
   - **Scroll**: crawl sideways, or roll upward. The sidebar and widget always roll.

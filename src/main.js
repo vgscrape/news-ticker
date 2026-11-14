@@ -93,6 +93,7 @@ const DEFAULTS = {
   direction: 'crawl',
   dock: { band: 'bottom', sidebar: 'right' },
   floatPos: {},
+  onTop: true,
 };
 
 const argVal = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -580,7 +581,7 @@ function createTicker() {
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    alwaysOnTop: true,
+    alwaysOnTop: config.onTop,
     // Clicking a headline should open the browser without pulling focus away from what you're typing in.
     focusable: false,
     show: false,
@@ -686,6 +687,17 @@ function buildMenu(headline = null) {
       click: (item) => {
         paused = item.checked;
         sendControl();
+        refreshTrayMenu();
+      },
+    },
+    {
+      label: 'Always on top',
+      type: 'checkbox',
+      checked: config.onTop,
+      click: (item) => {
+        config.onTop = item.checked;
+        saveConfig();
+        ticker?.setAlwaysOnTop(config.onTop);
         refreshTrayMenu();
       },
     },
@@ -1327,6 +1339,8 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     createTicker();
     tray = new Tray(trayIcon());
     tray.setToolTip('News ticker');
+    // The ticker has no taskbar button, so once it's off top and covered, the tray icon is the way back.
+    tray.on('click', () => ticker?.moveTop());
     refreshTrayMenu();
     screen.on('display-metrics-changed', placeTicker);
     screen.on('display-added', placeTicker);
