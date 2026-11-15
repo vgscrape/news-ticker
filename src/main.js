@@ -83,8 +83,9 @@ const DEFAULTS = {
   // of the ticker: the defaults are 15 sources, so turning on all 34 named sites would make one
   // pass about three times as long.
   outlets: ['bbc', 'npr', 'abc', 'guardian-world', 'aljazeera'].map((key) => ({ key, ...OUTLETS[key] })),
-  // X is off until you give it your own API key (see fetchXTrends).
-  trends: { google: true, geo: 'US', bluesky: true, mastodon: true, x: false },
+  // X is off until you give it your own API key (see fetchXTrends). Google Trends is off because
+  // US rising searches are mostly athletes' names on game days (8 of 10 on 15 Nov 2026), back to back.
+  trends: { google: false, geo: 'US', bluesky: true, mastodon: true, x: false },
   xKey: null, // the Bearer Token, encrypted by safeStorage (Windows DPAPI) and base64-encoded
   perSource: 10,
   speed: 'normal',
@@ -144,14 +145,52 @@ function readJson(file, fallback) {
 }
 
 function saveConfig() {
+  if (snapPath) return; // a snap that tests the sources form must not save its test input as yours
   fs.writeFileSync(userFile('config.json'), JSON.stringify(config, null, 2));
 }
 
 // threads are dropped: they are only needed for 304 reuse, which needs lastModified from this run anyway.
+// Every refresh loop publishes (and so saves) before scheduling its next fetch, so a throw here
+// would stop that source for good. Windows refuses the write while another process has the file
+// open (antivirus, a backup), and the cache is only a head start for the next launch, so a failed
+// save is logged and the ticker carries on.
+// Source errors only showed in the time panel's tooltip, so when Reddit sat 20 h old (15 Nov 2026)
+// nothing said why. Each error is written once when it starts and once when it clears.
+const ERROR_LOG_MAX_BYTES = 256 * 1024;
+const loggedErrors = new Map();
+function errorLog(line) {
+  if (snapPath) return;
+  const file = userFile('errors.log');
+  try {
+    if (fs.existsSync(file) && fs.statSync(file).size > ERROR_LOG_MAX_BYTES) fs.renameSync(file, `${file}.old`);
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+  } catch (e) {
+    console.error(`errors.log not written: ${e.message}`);
+  }
+}
+function logErrors() {
+  for (const [source, message] of errors) {
+    if (loggedErrors.get(source) !== message) errorLog(message);
+    loggedErrors.set(source, message);
+  }
+  for (const source of loggedErrors.keys()) {
+    if (errors.has(source)) continue;
+    errorLog(`${source}: ok again`);
+    loggedErrors.delete(source);
+  }
+}
+
 function saveCache() {
+  if (snapPath) return; // snap runs write nothing of yours, so one can run beside your ticker
   const chan = {};
   for (const [b, c] of Object.entries(cache.chan)) chan[b] = { items: c.items, fetchedAt: c.fetchedAt };
-  fs.writeFileSync(userFile('cache.json'), JSON.stringify({ reddit: cache.reddit, hn: cache.hn, youtube: cache.youtube, outlets: cache.outlets, trends: cache.trends, chan }));
+  const file = userFile('cache.json');
+  try {
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify({ reddit: cache.reddit, hn: cache.hn, youtube: cache.youtube, outlets: cache.outlets, trends: cache.trends, chan }));
+    fs.renameSync(`${file}.tmp`, file);
+  } catch (e) {
+    console.error(`[${new Date().toLocaleTimeString()}] cache not saved: ${e.message}`);
+  }
 }
 
 // ---- What you've already seen. The renderer reports each headline as it comes on screen; that
@@ -285,6 +324,7 @@ function publish({ restart = false } = {}) {
   };
   ticker?.webContents.send('feed', payload);
   saveCache();
+  logErrors();
   if (!snapPath) {
     const t = new Date().toLocaleTimeString();
     const errs = payload.errors.map((e) => e.message).join('; ') || 'none';
@@ -325,6 +365,22 @@ function topUpTarget() {
 function scheduleReddit(delayMs) {
   clearTimeout(redditTimer);
   redditTimer = setTimeout(redditTick, Math.max(0, delayMs));
+}
+
+// On 15 Nov 2026 the ticker went 20 h without a Reddit request succeeding while the same request
+// worked from a fresh launch, and the cause wasn't found. If no request has even started for 15 min
+// (longer than any wait Reddit's rate limit asks for), the loop has stopped: restart it and say so.
+const REDDIT_STALL_MS = 15 * 60_000;
+function watchReddit() {
+  let lastCheck = Date.now();
+  setInterval(() => {
+    // A check that comes late means the PC slept; the loop's own timer fires on waking, so wait a round.
+    const woke = Date.now() - lastCheck > 2 * 60_000;
+    lastCheck = Date.now();
+    if (woke || !config.subreddits.length || Date.now() - lastRedditAt < REDDIT_STALL_MS) return;
+    errorLog(`Reddit: no request for ${Math.round((Date.now() - lastRedditAt) / 60_000)} min, restarting its loop`);
+    redditTick();
+  }, 60_000);
 }
 
 async function redditTick() {
@@ -1125,15 +1181,15 @@ function closePreview() {
   if (!preview) return;
   preview = null;
   overPanel = false;
-  clearInterval(cursorWatch);
-  cursorWatch = null;
   panel?.hide();
   ticker?.webContents.send('preview:open', null);
 }
 
-// mouseleave never arrives when a window opens over the ticker or panel, or a game captures the
-// mouse, so the renderers go on believing the mouse is still there. The cursor's position is the
-// truth: outside both windows means nothing is hovered, whatever the renderers last said.
+// mouseleave never arrives when a window opens over the ticker or panel, a game captures the
+// mouse, or the right-click menu takes it (after Refresh now the crawl stayed held until you
+// hovered and left again), so the renderers go on believing the mouse is still there. The cursor's
+// position is the truth: outside both windows means nothing is hovered, whatever the renderers
+// last said. Watched from the moment the mouse enters the ticker until it is out and no panel is open.
 const CURSOR_WATCH_MS = 250;
 let cursorWatch = null;
 
@@ -1144,15 +1200,26 @@ const within = (b, p) => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y 
 function watchCursor() {
   if (cursorWatch) return;
   cursorWatch = setInterval(() => {
+    // Quitting closes the ticker while the watch may still be running.
+    if (!ticker || ticker.isDestroyed()) {
+      clearInterval(cursorWatch);
+      cursorWatch = null;
+      return;
+    }
     const p = cursorPoint();
-    if (ticker && within(ticker.getBounds(), p)) return;
+    if (within(ticker.getBounds(), p)) return;
     if (panel?.isVisible() && within(panel.getBounds(), p)) return;
     overPanel = false;
     overHeadline = null;
     ticker?.webContents.send('hover:clear');
     previewHoverChanged();
+    if (!preview) {
+      clearInterval(cursorWatch);
+      cursorWatch = null;
+    }
   }, CURSOR_WATCH_MS);
 }
+ipcMain.on('hover', watchCursor);
 
 // The panel stays while the mouse is on its headline or on the panel itself.
 function previewHoverChanged() {
@@ -1271,6 +1338,16 @@ async function snapPreviews() {
   const stuck = await tdbg();
   console.log(`covered window, no mouseleave: panel was open ${reopened}, 1 s after the cursor left it open ${Boolean(preview)}, `
     + `ticker hovering ${stuck.hovering}`);
+  // Right-click > Refresh now: the menu takes the mouse, so the ticker gets mouseenter and never
+  // mouseleave, with no panel open. The crawl must start again once the cursor is elsewhere.
+  await ticker.webContents.executeJavaScript(`document.getElementById('wrap').dispatchEvent(new MouseEvent('mouseenter'))`);
+  const held = await tdbg();
+  await sleep(CURSOR_WATCH_MS * 2 + 200);
+  const m0 = await tdbg();
+  await sleep(500);
+  const m1 = await tdbg();
+  console.log(`menu took the mouse, no mouseleave, no panel: hovering at once ${held.hovering}, `
+    + `${CURSOR_WATCH_MS * 2 + 200} ms later ${m0.hovering}, crawl moved ${Math.round(m1.travelled - m0.travelled)} px in the next 0.5 s`);
   // The per-source panels below are opened directly, with nobody hovering; keep them open.
   cursorPoint = insideTicker;
 
@@ -1492,6 +1569,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     screen.on('display-added', placeTicker);
     screen.on('display-removed', placeTicker);
     redditTick();
+    if (!snapPath) watchReddit();
     hnTick();
     chanTick();
     youtubeTick();

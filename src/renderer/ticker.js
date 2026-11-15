@@ -274,7 +274,10 @@ window.ticker.onPreviewOpen((id) => {
   if (dwellEl?.dataset.id === id) cancelDwell();
 });
 
-wrap.addEventListener('mouseenter', () => { hovering = true; });
+wrap.addEventListener('mouseenter', () => {
+  hovering = true;
+  window.ticker.hover();
+});
 wrap.addEventListener('mouseleave', () => {
   hovering = false;
   setOver(null);
