@@ -36,7 +36,8 @@ const {
   stripHtml,
   get,
 } = require('../src/feeds.js');
-const { articleBlocks, fetchArticle, fetchHnComments, fetchBlueskyPosts, previewRequests, previewView } = require('../src/preview.js');
+const { viewLinks, articleBlocks, shareImage, fetchArticle, fetchHnComments, fetchBlueskyPosts, previewRequests, previewView } = require('../src/preview.js');
+const { parseHTML } = require('linkedom');
 
 const sub = process.argv[2] ?? 'worldnews';
 const board = process.argv[3] ?? 'news';
@@ -198,7 +199,7 @@ assert.deepEqual(['US', 'GB', 'DE'].map(xLabel), ['X', 'X GB', 'X worldwide']);
 const textPost = parseRedditFeed(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><category term="news"/>
   <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;First point.&lt;/p&gt;&lt;p&gt;Second &amp;amp; third.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt; &amp;#32; submitted by &lt;a href="https://www.reddit.com/user/x"&gt;/u/x&lt;/a&gt; &lt;a href="https://www.reddit.com/r/news/comments/t3_e/"&gt;[link]&lt;/a&gt;</content>
   <id>t3_e</id><link href="https://www.reddit.com/r/news/comments/t3_e/"/><published>2026-11-09T04:02:37+00:00</published><title>Self post</title></entry></feed>`, ['news']).get('news')[0];
-assert.deepEqual(textPost.preview, { paragraphs: ['First point.', 'Second & third.'] });
+assert.deepEqual(textPost.preview, { paragraphs: ['First point.', 'Second & third.'], image: null });
 assert.equal(textPost.link, null);
 // Readability finds the article and only its text comes through: no menu, script or footer, the
 // repeated headline dropped, a quote's paragraphs marked as quote, list items kept as items.
@@ -212,11 +213,22 @@ const art = articleBlocks(`<!doctype html><html><head><title>Big news | Example<
 assert.deepEqual(art.blocks.map((b) => b.type), ['text', 'text', 'quote', 'heading', 'item', 'item', 'text']);
 assert.ok(!art.blocks.some((b) => /tracking|Home|rights reserved/.test(b.text)), JSON.stringify(art.blocks));
 assert.equal(art.blocks[2].text, 'A quoted line, as said.');
+// Links: an article's own links keep their place in the collapsed text, resolved against the page,
+// with same-page jumps and mailto: left as text; addresses typed into a post become links without
+// the sentence's full stop or a bracket they didn't open; main opens only the links the panel shows.
+const linked = articleBlocks(`<html><body><article><h1>T</h1><p>${longPara(1)} The <a href="/report">full
+    report</a>, a <a href="#top">jump</a> and <a href="mailto:x@y.z">mail</a>.</p><p>${longPara(2)}</p><p>${longPara(3)}</p></article></body></html>`, 'T', 'https://www.example.com/a');
+const l0 = linked.blocks[0];
+assert.deepEqual(l0.links.map((l) => [l0.text.slice(l.start, l.end), l.href]), [['full report', 'https://www.example.com/report']]);
+const chanLinks = previewView({ kind: '4chan', title: 'x', url: 'https://boards.4chan.org/pol/thread/1', preview: { paragraphs: ['Look https://nypost.com/2026/11/12/us-news/x/. LOL (see https://en.wikipedia.org/wiki/Foo_(bar))'] } }, {});
+const cb = chanLinks.sections[0].blocks[0];
+assert.deepEqual(cb.links.map((l) => l.href), ['https://nypost.com/2026/11/12/us-news/x/', 'https://en.wikipedia.org/wiki/Foo_(bar)']);
+assert.deepEqual([...viewLinks(chanLinks)], cb.links.map((l) => l.href));
 // What each kind of headline asks for and shows: an outlet while its article loads, after the site
 // refuses, and once read; HN's article plus comments; a 4chan thread and an X trend with no request.
 const outletItem = { kind: 'outlet', title: 'Big news', url: 'https://www.example.com/a', preview: { summary: 'The feed says this.' } };
 assert.deepEqual(previewRequests(outletItem), [['article', 'https://www.example.com/a']]);
-assert.deepEqual(previewView(outletItem, {}), { sections: [{ blocks: [{ type: 'text', text: 'The feed says this.' }] }], status: 'Fetching the article from example.com…' });
+assert.deepEqual(previewView(outletItem, {}), { sections: [{ blocks: [{ type: 'text', text: 'The feed says this.' }] }], status: 'Fetching the article from example.com…', image: null });
 assert.equal(previewView(outletItem, { article: { error: 'HTTP 403' } }).status, 'example.com: HTTP 403; showing the feed’s description');
 assert.deepEqual(previewView(outletItem, { article: { value: { ...art, site: 'example.com' } } }).sections, [{ blocks: art.blocks }]);
 const hnItem = { kind: 'hn', title: 'Show HN', url: 'https://news.ycombinator.com/item?id=1', link: 'https://example.org/x', kids: [11, 12] };
@@ -225,6 +237,46 @@ assert.deepEqual(previewView(hnItem, { comments: { value: [{ by: 'pg', paragraph
 assert.deepEqual(previewRequests(ranked[0]), []);
 assert.deepEqual(previewView(ranked[0], {}).sections.map((s) => s.heading ?? 'text'), ['Latest replies']);
 assert.deepEqual(previewView(xt[0], {}).sections, [{ note: 'X sends its trends without posts. Open in browser shows them on X.' }]);
+// Pictures. Reddit's media:thumbnail with its escaped '&'; an outlet entry's widest picture (the
+// Guardian sends 140 and 460 px versions), an image enclosure rather than a video, no plain http;
+// 4chan's file as posted, a video's thumbnail, a spoiler left hidden.
+const picPost = parseRedditFeed(`<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><entry><category term="pics"/>
+  <content type="html">x</content><id>t3_p</id><link href="https://www.reddit.com/r/pics/comments/t3_p/"/><published>2026-11-09T04:02:37+00:00</published>
+  <title>Pic</title><media:thumbnail url="https://preview.redd.it/a.jpeg?width=640&amp;crop=smart&amp;s=1"/></entry></feed>`, ['pics']).get('pics')[0];
+assert.equal(picPost.preview.image, 'https://preview.redd.it/a.jpeg?width=640&crop=smart&s=1');
+const pics = feedDoc(`<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>P</title>
+  <item><title>Sized</title><link>https://example.com/1</link>
+    <media:content width="140" url="https://img.example.com/a.jpg?width=140&amp;q=85"/><media:content width="460" url="https://img.example.com/a.jpg?width=460&amp;q=85"/></item>
+  <item><title>Video first</title><link>https://example.com/2</link>
+    <media:content medium="video" url="https://img.example.com/v.mp4"/><enclosure url="https://img.example.com/e.jpg" type="image/jpeg" length="0"/></item>
+  <item><title>Plain http</title><link>https://example.com/3</link><media:thumbnail url="http://img.example.com/t.jpg"/></item>
+</channel></rss>`);
+assert.deepEqual(pics.entries.map((e) => e.image), ['https://img.example.com/a.jpg?width=460&q=85', 'https://img.example.com/e.jpg', null]);
+assert.equal(parseOutletFeed(pics.entries, { title: 'P' }, 1, feedNow)[0].preview.image, 'https://img.example.com/a.jpg?width=460&q=85');
+const filed = rankThreads('b', [
+  { no: 1, time: s - 60, replies: 9, sub: 'still', tim: 1700000000001, ext: '.png', last_replies: lastFive(50, 40, 30, 20, 10) },
+  { no: 2, time: s - 60, replies: 9, sub: 'video', tim: 1700000000002, ext: '.webm', last_replies: lastFive(50, 40, 30, 20, 10) },
+  { no: 3, time: s - 60, replies: 9, sub: 'spoiler', tim: 1700000000003, ext: '.jpg', spoiler: 1, last_replies: lastFive(50, 40, 30, 20, 10) },
+], 10, now);
+assert.deepEqual(filed.map((t) => t.preview.image), ['https://i.4cdn.org/b/1700000000001.png', 'https://i.4cdn.org/b/1700000000002s.jpg', null]);
+// A page's share picture: og:image before twitter:image, a relative address resolved against the
+// page, plain http skipped for the next one.
+const page = (head) => parseHTML(`<!doctype html><html><head>${head}</head><body></body></html>`).document;
+assert.equal(shareImage(page('<meta name="twitter:image" content="https://x.example/t.jpg"><meta property="og:image" content="/img/lead.jpg">'), 'https://news.example.com/story'), 'https://news.example.com/img/lead.jpg');
+assert.equal(shareImage(page('<meta property="og:image" content="http://x.example/a.jpg"><meta name="twitter:image" content="https://x.example/b.jpg">'), 'https://x.example/'), 'https://x.example/b.jpg');
+assert.equal(shareImage(page('<title>none</title>'), 'https://x.example/'), null);
+// Which picture the panel shows: an article's page picture once read, the feed's until then; a
+// Reddit post keeps its own. A page with a picture but no text says so and keeps the feed's text.
+const outletPic = { ...outletItem, preview: { summary: 'The feed says this.', image: 'https://feed.example/t.jpg' } };
+const ogValue = (blocks) => ({ value: { blocks, words: blocks ? 50 : 0, site: 'example.com', image: 'https://www.example.com/og.jpg' } });
+assert.equal(previewView(outletPic, {}).image, 'https://feed.example/t.jpg');
+assert.equal(previewView(outletPic, { article: { error: 'HTTP 403' } }).image, 'https://feed.example/t.jpg');
+assert.equal(previewView(outletPic, { article: ogValue(art.blocks) }).image, 'https://www.example.com/og.jpg');
+const videoPage = previewView(outletPic, { article: ogValue(null) });
+assert.deepEqual([videoPage.status, videoPage.image, videoPage.sections], [
+  'example.com: no article text found; showing the feed’s description', 'https://www.example.com/og.jpg', [{ blocks: [{ type: 'text', text: 'The feed says this.' }] }],
+]);
+assert.equal(previewView({ ...picPost, link: 'https://example.com/x' }, { article: ogValue(art.blocks) }).image, picPost.preview.image);
 console.log('offline checks ok');
 
 // Reddit allows one anonymous RSS request a minute, so back-to-back probes (or a running ticker
@@ -249,7 +301,7 @@ await new Promise((res) => setTimeout(res, 62_000));
 const r = await politely(() => fetchSubreddit(sub, 10));
 assert.ok(r.length > 0, `r/${sub} returned no posts`);
 r.forEach(checkItem);
-console.log(`r/${sub}: ${r.length} posts`);
+console.log(`r/${sub}: ${r.length} posts, ${r.filter((it) => it.preview.image).length} with a picture`);
 for (const it of r.slice(0, 4)) console.log(`  #${it.rank} ${it.title.slice(0, 80)}  [${it.domain ?? 'self'}]`);
 
 const channel = await resolveYoutubeChannel(parseYoutubeRef('@AssociatedPress'));
@@ -257,6 +309,8 @@ assert.match(channel.id, /^UC[A-Za-z0-9_-]{22}$/);
 const yt = await fetchYoutube(channel, 10);
 assert.ok(yt.length > 0, `${channel.title} feed was empty`);
 yt.forEach(checkItem);
+// Every upload has a thumbnail in the feed.
+assert.ok(yt.every((it) => it.preview.image?.startsWith('https://')), 'YouTube video without a thumbnail');
 console.log(`YouTube ${channel.handle} -> ${channel.id} "${channel.title}": ${yt.length} videos`);
 for (const it of yt.slice(0, 3)) console.log(`  ${it.views ?? '?'} views  ${it.title.slice(0, 80)}`);
 const byId = await resolveYoutubeChannel({ id: channel.id });
@@ -306,7 +360,7 @@ console.log(`  panel for "${discussed.title.slice(0, 50)}": ${comments.length} o
 const mastoLive = await fetchMastodonLinks(10);
 assert.ok(mastoLive.length > 0, 'Mastodon returned no trending links');
 mastoLive.forEach(checkItem);
-console.log(`Mastodon: ${mastoLive.length} links, ${mastoLive.filter((it) => it.postedAt === null).length} undated`);
+console.log(`Mastodon: ${mastoLive.length} links, ${mastoLive.filter((it) => it.postedAt === null).length} undated, ${mastoLive.filter((it) => it.preview.image).length} with a picture`);
 for (const it of mastoLive.slice(0, 3)) console.log(`  ${it.posts} posts  ${it.title.slice(0, 70)}  [${it.domain}]`);
 
 // Every named outlet, live: a broken or moved feed shows up here before it shows up on the ticker.
@@ -317,7 +371,7 @@ for (const [key, outlet] of Object.entries(OUTLETS)) {
   items.forEach(checkItem);
   leads[key] = items[0];
   const newest = Math.min(...items.map((it) => (it.postedAt == null ? Infinity : Date.now() - it.postedAt)));
-  console.log(`  ${key.padEnd(16)} ${String(items.length).padStart(2)} headlines, newest ${Math.round(newest / 60_000)} min old  | ${items[0].title.slice(0, 60)}`);
+  console.log(`  ${key.padEnd(16)} ${String(items.length).padStart(2)} headlines, newest ${Math.round(newest / 60_000)} min old, ${String(items.filter((it) => it.preview.image).length).padStart(2)} pictures  | ${items[0].title.slice(0, 50)}`);
 }
 // Article text for the hover panel, from one lead story per subject. Readability runs on the app's
 // main thread, so its time is printed apart from the download. A lead can be a video or live page
@@ -335,7 +389,8 @@ for (const key of ['bbc', 'npr', 'ars', 'pcgamer']) {
 assert.ok(read.filter((w) => w >= 100).length >= 3, `too few articles read: ${read}`);
 const fetched = await fetchArticle(leads['guardian-world'].url, leads['guardian-world'].title);
 assert.equal(fetched.site, 'theguardian.com');
-console.log(`  fetchArticle guardian-world: ${fetched.words} words, ${fetched.blocks.length} blocks`);
+assert.match(fetched.image ?? '', /^https:\/\//, 'Guardian article without a share picture');
+console.log(`  fetchArticle guardian-world: ${fetched.words} words, ${fetched.blocks.length} blocks, picture ${fetched.image}`);
 // A pasted link is checked and named from the feed itself; a page that isn't a feed is refused.
 const pasted = await resolveOutlet(parseOutletRef('https://feeds.arstechnica.com/arstechnica/index'));
 console.log(`pasted feed link -> "${pasted.title}"`);
@@ -346,7 +401,7 @@ await new Promise((res) => setTimeout(res, 1100)); // 4chan asks for >= 1 s betw
 const b = await fetchBoard(board, 10, null);
 assert.ok(b.items.length > 0, `/${board}/ returned no threads`);
 b.items.forEach(checkItem);
-console.log(`/${board}/: ${b.items.length} threads (of ${b.threads.length}), last-modified ${b.lastModified}`);
+console.log(`/${board}/: ${b.items.length} threads (of ${b.threads.length}), ${b.items.filter((it) => it.preview.image).length} with a picture, last-modified ${b.lastModified}`);
 for (const it of b.items.slice(0, 4)) console.log(`  #${it.rank} ${it.replies}r ${it.title.slice(0, 80)}`);
 
 await new Promise((res) => setTimeout(res, 1100));

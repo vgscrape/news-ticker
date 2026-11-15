@@ -42,4 +42,6 @@ Floating windows move by dragging the time panel. Tall windows never crawl, beca
 - The headline keeps the theme's case at 1.3× its headline size. Article text is sentence case at the theme's headline size in regular weight, because a page of capitals is hard to read.
 - Section labels, bylines and the status line use the meta style. Comments, replies and posts are divided by the theme's rule, like stories on a tall ticker.
 - Open in browser, the panel's one control, takes the time panel's colors.
-- Resting on a headline fills a 2 px line in the headline color under it over the 3 s dwell; it stays full while that headline's panel is open. It replaced the hover underline.
+- Resting on a headline fills a 2 px line in the headline color under it over the 0.35 s dwell; it stays full while that headline's panel is open. It replaced the hover underline.
+- A post's or article's picture sits between the headline and the text in a 200 px box, reserved before the picture loads so the text never moves. The picture fits inside whole, from the top left, so tall screenshots aren't cropped. YouTube thumbnails are the exception: the feed's are 4:3 with black bars around the video, so they are cropped to 16:9.
+- Darkroom keeps photos to its reds: brightness is mapped onto its text red, so a white sky is no brighter than a headline.

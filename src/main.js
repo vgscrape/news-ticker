@@ -29,7 +29,7 @@ const {
   resolveOutlet,
   fetchOutlet,
 } = require('./feeds');
-const { previewRequests, fetchPreviewPart, previewView } = require('./preview');
+const { previewRequests, fetchPreviewPart, previewView, viewLinks } = require('./preview');
 const THEMES = require('./themes');
 
 const BAND_H = 32;
@@ -109,8 +109,13 @@ let paused = false;
 let lastRedditAt = 0;
 let redditTimer = null;
 let chanTimer = null;
-let openableUrls = new Set();
-let onTicker = new Map(); // id -> headline, for the right-click menu
+// Every headline published in the past day, by id. The renderer may only open, dismiss or preview
+// one of these. Not just the latest list: a headline stays on screen after its source's next
+// refresh drops it (Google Trends topics rotate within minutes, 4chan's top 10 re-ranks every 3),
+// and it must still respond while you can see it.
+const PUBLISHED_KEEP_MS = 24 * 3600_000;
+const published = new Map(); // id -> { item, at }
+const publishedItem = (id) => (typeof id === 'string' ? published.get(id)?.item ?? null : null);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -183,6 +188,7 @@ function dismiss(id) {
     fs.writeFileSync(userFile('dismissed.json'), JSON.stringify(Object.fromEntries(dismissed)));
   }
   if (preview?.item.id === id) closePreview();
+  published.delete(id);
   ticker?.webContents.send('dismiss', id);
   publish();
 }
@@ -267,10 +273,8 @@ function publish({ restart = false } = {}) {
   // Snap runs can narrow the ticker to some source kinds (--only=gtrends,bluesky) to capture them.
   const only = snapPath && argVal('only') ? new Set(argVal('only').split(',')) : null;
   const items = [...mix(lists.map((l) => l.fresh)), ...mix(lists.map((l) => l.seen))].filter((it) => !only || only.has(it.kind));
-  // The renderer may only open what's on the ticker right now (see the 'open' handler), and the
-  // menu may only dismiss it.
-  openableUrls = new Set(items.map((it) => it.url));
-  onTicker = new Map(items.map((it) => [it.id, it]));
+  for (const it of items) published.set(it.id, { item: it, at: now });
+  for (const [id, p] of published) if (now - p.at > PUBLISHED_KEEP_MS) published.delete(id);
   const payload = {
     items,
     updatedAt: Math.max(0, ...fetched) || null,
@@ -698,6 +702,7 @@ function buildMenu(headline = null) {
         config.onTop = item.checked;
         saveConfig();
         ticker?.setAlwaysOnTop(config.onTop);
+        panel?.setAlwaysOnTop(config.onTop);
         refreshTrayMenu();
       },
     },
@@ -910,10 +915,18 @@ ipcMain.on('open', (_e, url) => {
   } catch {
     return;
   }
-  // Only links the ticker itself is showing: a Google Trends topic opens its news article, which can be
+  // Only links the ticker itself has shown: a Google Trends topic opens its news article, which can be
   // on any site, so a fixed host list no longer fits. The page can't make the app open anything else.
-  // The open panel's headline counts too, since a refresh can take it off the ticker while you read.
-  if (u.protocol === 'https:' && (openableUrls.has(url) || preview?.item.url === url)) shell.openExternal(u.href);
+  if (u.protocol !== 'https:') return;
+  for (const p of published.values()) {
+    if (p.item.url === url) return void shell.openExternal(u.href);
+  }
+});
+
+// A link inside the panel's text: an article's own links can be plain http, unlike headlines.
+ipcMain.on('open:link', (_e, url) => {
+  if (typeof url !== 'string' || !panelLinks.has(url)) return;
+  shell.openExternal(url);
 });
 
 ipcMain.on('shown', (_e, id) => {
@@ -923,8 +936,52 @@ ipcMain.on('shown', (_e, id) => {
 });
 
 // Right-clicking a headline adds Dismiss to the top of the usual menu.
+// A menu only takes Escape and the arrow keys when its window is the foreground window; otherwise
+// they go to the app in front and the menu can't be dismissed. The ticker never is foreground
+// (focusable: false), so the menu opens on a small transparent window that is, made on first use.
+// It sits in the cursor display's corner rather than under the cursor, so the ticker still sees the
+// mouse over the headline and holds it, and its panel, while the menu is open.
+// Hiding a window doesn't move the focus off it (Chromium hides without activating anything), so
+// the host blurs first, which activates the next window down. The host isn't always-on-top, so
+// that window is the app you were in rather than the ticker or the taskbar.
+let menuHost = null;
+let openMenu = null; // only the latest menu's close may hide the host
 ipcMain.on('menu', (_e, id) => {
-  if (ticker) buildMenu(typeof id === 'string' ? onTicker.get(id) : null).popup({ window: ticker });
+  if (!ticker) return;
+  if (!menuHost) {
+    menuHost = new BrowserWindow({
+      width: 1,
+      height: 1,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      show: false,
+    });
+    menuHost.on('closed', () => {
+      menuHost = null;
+    });
+  }
+  const { x, y } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  menuHost.setBounds({ x, y, width: 1, height: 1 });
+  // Windows lets it take the foreground because the right-click was the last input, and it went to this app.
+  menuHost.show();
+  const menu = buildMenu(publishedItem(id));
+  openMenu = menu;
+  menu.popup({
+    window: menuHost,
+    callback: () => {
+      if (openMenu !== menu || !menuHost) return;
+      openMenu = null;
+      // A click into another app already gave that app the focus; blurring then would take it away.
+      if (menuHost.isFocused()) menuHost.blur();
+      menuHost.hide();
+    },
+  });
 });
 
 let dragFrom = null;
@@ -973,7 +1030,9 @@ function createPanel() {
     maximizable: false,
     fullscreenable: false,
     skipTaskbar: true,
-    alwaysOnTop: true,
+    // Follows the ticker: a panel pinned above everything floats over a full-screen game while the
+    // ticker itself is hidden behind it.
+    alwaysOnTop: config.onTop,
     focusable: false,
     show: false,
     backgroundColor: '#0F2341',
@@ -1015,17 +1074,23 @@ function panelBounds(rect) {
   };
 }
 
+// The links in the panel's current text, the only addresses a click in the panel may open.
+let panelLinks = new Set();
+
 function sendPreview() {
-  panel.webContents.send('preview', { theme: config.theme, item: preview.item, ...previewView(preview.item, preview.got) });
+  const view = previewView(preview.item, preview.got);
+  panelLinks = viewLinks(view);
+  panel.webContents.send('preview', { theme: config.theme, item: preview.item, ...view });
 }
 
 async function openPreview(id, rect) {
-  const item = onTicker.get(id);
+  const item = publishedItem(id);
   if (!item || !ticker) return;
   clearTimeout(panelCloseTimer);
   panelCloseTimer = null;
   const current = { item, got: {} };
   preview = current;
+  watchCursor();
   if (!panel) createPanel();
   panel.setBounds(panelBounds(rect));
   await panelLoaded;
@@ -1060,8 +1125,33 @@ function closePreview() {
   if (!preview) return;
   preview = null;
   overPanel = false;
+  clearInterval(cursorWatch);
+  cursorWatch = null;
   panel?.hide();
   ticker?.webContents.send('preview:open', null);
+}
+
+// mouseleave never arrives when a window opens over the ticker or panel, or a game captures the
+// mouse, so the renderers go on believing the mouse is still there. The cursor's position is the
+// truth: outside both windows means nothing is hovered, whatever the renderers last said.
+const CURSOR_WATCH_MS = 250;
+let cursorWatch = null;
+
+// Swapped by snapPreviews, which drives the panel with synthetic events and no real mouse.
+let cursorPoint = () => screen.getCursorScreenPoint();
+const within = (b, p) => p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+
+function watchCursor() {
+  if (cursorWatch) return;
+  cursorWatch = setInterval(() => {
+    const p = cursorPoint();
+    if (ticker && within(ticker.getBounds(), p)) return;
+    if (panel?.isVisible() && within(panel.getBounds(), p)) return;
+    overPanel = false;
+    overHeadline = null;
+    ticker?.webContents.send('hover:clear');
+    previewHoverChanged();
+  }, CURSOR_WATCH_MS);
 }
 
 // The panel stays while the mouse is on its headline or on the panel itself.
@@ -1122,20 +1212,25 @@ async function capture(crop) {
 }
 
 // Hover panel, driven the way the mouse drives it: events in the ticker and the panel, timed in
-// real time. Then one panel per kind of source on the ticker, reported as numbers, with a capture
-// of the first that read an article (snap-panel.png beside the snap).
+// real time. Then one panel per kind of source on the ticker, reported as numbers, each captured
+// beside the snap (snap-panel-reddit.png and so on).
 async function snapPreviews() {
   const tdbg = () => ticker.webContents.executeJavaScript('window.tickerDebug()');
-  const lead = (await tdbg()).firstOnTrack[0];
+  const { firstOnTrack: [lead], dwellMs } = await tdbg();
+  const insideTicker = () => {
+    const t = ticker.getBounds();
+    return { x: t.x + Math.floor(t.width / 2), y: t.y + Math.floor(t.height / 2) };
+  };
+  cursorPoint = insideTicker;
   await ticker.webContents.executeJavaScript(`(() => {
     document.getElementById('wrap').dispatchEvent(new MouseEvent('mouseenter'));
     const el = [...document.querySelectorAll('#track .item')].find((e) => e.dataset.id === ${JSON.stringify(lead)});
     el.querySelector('.hl').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
   })()`);
-  await sleep(1000);
+  await sleep(dwellMs / 2);
   const early = { open: Boolean(preview), dwelling: (await tdbg()).dwelling === lead };
-  await sleep(2600);
-  console.log(`dwell: at 1 s panel open ${early.open}, line filling ${early.dwelling}; at 3.6 s panel ${preview?.item.id === lead ? 'open' : 'NOT OPEN'}, `
+  await sleep(dwellMs / 2 + 600);
+  console.log(`dwell (${dwellMs} ms): halfway panel open ${early.open}, line filling ${early.dwelling}; 0.6 s after, panel ${preview?.item.id === lead ? 'open' : 'NOT OPEN'}, `
     + `visible ${panel?.isVisible()}, at ${JSON.stringify(panel?.getBounds())} beside ticker ${JSON.stringify(ticker.getBounds())}`);
   // The mouse moves from the headline onto the panel: the panel stays and the ticker holds still.
   await panel.webContents.executeJavaScript(`document.documentElement.dispatchEvent(new MouseEvent('mouseenter'))`);
@@ -1144,30 +1239,81 @@ async function snapPreviews() {
   const a = await tdbg();
   await sleep(1000);
   const b = await tdbg();
-  console.log(`on the panel: open ${Boolean(preview)}, ticker held ${a.travelled === b.travelled}, headline marked ${b.previewOpen === lead}`);
+  // A wheel turn over the panel, as Chromium receives it from the OS, scrolls the text.
+  const top = () => panel.webContents.executeJavaScript(`document.getElementById('scroller').scrollTop`);
+  const top0 = await top();
+  for (let i = 0; i < 3; i++) panel.webContents.sendInputEvent({ type: 'mouseWheel', x: 200, y: 200, deltaX: 0, deltaY: -120, canScroll: true });
+  await sleep(500);
+  console.log(`on the panel: open ${Boolean(preview)}, ticker held ${a.travelled === b.travelled}, headline marked ${b.previewOpen === lead}, `
+    + `wheel scrolled the text ${top0} -> ${await top()} px`);
   await panel.webContents.executeJavaScript(`document.documentElement.dispatchEvent(new MouseEvent('mouseleave'))`);
   await sleep(300);
   const stillOpen = Boolean(preview);
   await sleep(400);
-  console.log(`leaving both: open 0.3 s later ${stillOpen}, 0.7 s later ${Boolean(preview)}, visible ${panel.isVisible()}`);
+  const c = await tdbg();
+  await sleep(1000);
+  const d = await tdbg();
+  console.log(`leaving both: open 0.3 s later ${stillOpen}, 0.7 s later ${Boolean(preview)}, visible ${panel.isVisible()}; `
+    + `ticker moved ${Math.round(d.travelled - c.travelled)} px in the next second over ${d.frames - c.frames} frames `
+    + `(held by: hover ${d.hovering}, pause ${d.paused}, panel ${d.previewOpen})`);
 
+  // A game opens over the ticker: no mouseleave reaches either window, the cursor just ends up
+  // somewhere else. The panel must close, and the ticker must stop believing it is hovered.
+  await ticker.webContents.executeJavaScript(`(() => {
+    document.getElementById('wrap').dispatchEvent(new MouseEvent('mouseenter'));
+    const el = [...document.querySelectorAll('#track .item')].find((e) => e.dataset.id === ${JSON.stringify(lead)});
+    el.querySelector('.hl').dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+  })()`);
+  await sleep(dwellMs + 600);
+  const reopened = Boolean(preview);
+  cursorPoint = () => ({ x: -10_000, y: -10_000 });
+  await sleep(CURSOR_WATCH_MS + PANEL_CLOSE_MS + 300);
+  const stuck = await tdbg();
+  console.log(`covered window, no mouseleave: panel was open ${reopened}, 1 s after the cursor left it open ${Boolean(preview)}, `
+    + `ticker hovering ${stuck.hovering}`);
+  // The per-source panels below are opened directly, with nobody hovering; keep them open.
+  cursorPoint = insideTicker;
+
+  // A headline still on screen after its source's refresh dropped it (Google Trends rotates its
+  // topics within minutes) still opens its panel. The cache is put back afterwards.
+  const trendKey = Object.keys(cache.trends).find((k) => k.startsWith('google:') && cache.trends[k].items.length > 1);
+  if (trendKey) {
+    const kept = cache.trends[trendKey];
+    const dropped = kept.items[0];
+    cache.trends[trendKey] = { ...kept, items: kept.items.slice(1) };
+    const inList = publish().items.some((it) => it.id === dropped.id);
+    await openPreview(dropped.id, { left: 40, top: 0 });
+    const opened = preview?.item.id === dropped.id;
+    closePreview();
+    cache.trends[trendKey] = kept;
+    publish();
+    console.log(`dropped by a refresh: "${dropped.title}" in the list ${inList}, panel opened ${opened}`);
+  }
+
+  // The first headline of each kind that comes with a picture, so the picture is checked too (a 4chan
+  // thread can have no file); the first of the kind when none has one.
   const firstOfKind = new Map();
-  for (const it of onTicker.values()) if (!firstOfKind.has(it.kind)) firstOfKind.set(it.kind, it);
-  let captured = false;
+  for (const it of publish().items) {
+    const had = firstOfKind.get(it.kind);
+    if (!had || (!had.preview?.image && it.preview?.image)) firstOfKind.set(it.kind, it);
+  }
   for (const it of firstOfKind.values()) {
     const started = Date.now();
     await openPreview(it.id, { left: 40, top: 0 });
     while ((Object.values(preview.got).some((g) => g.loading) || !panel.isVisible()) && Date.now() - started < 45_000) await sleep(200);
     await sleep(300);
-    const d = await panel.webContents.executeJavaScript('window.panelDebug()');
-    console.log(`panel ${it.kind.padEnd(8)} ${String(Date.now() - started).padStart(5)} ms  sections ${JSON.stringify(d.sections)}  `
-      + `${d.paragraphs} blocks, ${d.chars} ch, scrolls ${d.scrolls}, face ${d.bodyFont}  "${d.status}"  ${it.title.slice(0, 50)}`);
-    if (!captured && preview.got.article?.value) {
-      const file = snapPath.replace(/\.png$/i, '-panel.png');
-      fs.writeFileSync(file, (await panel.webContents.capturePage()).toPNG());
-      console.log(`panel capture: ${file}`);
-      captured = true;
+    // The picture loads in the panel after the text; give it up to 5 s more.
+    let d = await panel.webContents.executeJavaScript('window.panelDebug()');
+    for (const t = Date.now(); d.image && !d.image.loaded && Date.now() - t < 5000; await sleep(200)) {
+      d = await panel.webContents.executeJavaScript('window.panelDebug()');
     }
+    const asked = previewView(it, preview.got).image;
+    const pic = d.image ? `${d.image.w}x${d.image.h} from ${new URL(d.image.src).hostname}${d.image.loaded ? '' : ' NOT LOADED'}`
+      : asked ? `FAILED ${asked}` : 'none';
+    console.log(`panel ${it.kind.padEnd(8)} ${String(Date.now() - started).padStart(5)} ms  sections ${JSON.stringify(d.sections)}  `
+      + `${d.paragraphs} blocks, ${d.links} links, ${d.chars} ch, scrolls ${d.scrolls}, face ${d.bodyFont}, picture ${pic}  "${d.status}"  ${it.title.slice(0, 50)}`);
+    const file = snapPath.replace(/\.png$/i, `-panel-${it.kind}.png`);
+    fs.writeFileSync(file, (await panel.webContents.capturePage()).toPNG());
     closePreview();
   }
 }
@@ -1240,12 +1386,12 @@ async function runSnap() {
   console.log(`refresh now: ${refreshed} sources refetched, crawl restarted at ${after.firstOnTrack[0]}, offset ${after.offset}`);
   // Dismiss the leading headline the way the right-click menu does (snap runs don't save it).
   const target = after.firstOnTrack[0];
-  const menuLabel = buildMenu(onTicker.get(target)).items[0].label;
+  const menuLabel = buildMenu(publishedItem(target)).items[0].label;
   dismiss(target);
   await sleep(300);
   const gone = await ticker.webContents.executeJavaScript('window.tickerDebug()');
   console.log(`dismiss: menu "${menuLabel}"; on track now ${gone.firstOnTrack[0]} at offset ${gone.offset}; `
-    + `still on track ${gone.firstOnTrack.includes(target)}, still published ${onTicker.has(target)}, list ${after.listLength} -> ${gone.listLength}`);
+    + `still on track ${gone.firstOnTrack.includes(target)}, still published ${published.has(target)}, list ${after.listLength} -> ${gone.listLength}`);
   await snapPreviews();
   if (!FORM_FACTORS[config.formFactor].docks) {
     // Drag path without drag:end, which would save the position into the real config.

@@ -2,7 +2,7 @@
 <html lang="en" data-theme="newsroom">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src https:">
   <title>Headline preview</title>
   <link rel="stylesheet" href="themes.css">
   <link rel="stylesheet" href="shared.css">
@@ -15,9 +15,17 @@
       <h1 id="title"></h1>
       <p id="context"></p>
     </header>
+    <img id="image" alt="" hidden>
     <div id="sections"></div>
   </div>
   <footer id="foot"><span id="status"></span><button id="open" type="button">Open in browser</button></footer>
+  <!-- Darkroom's photo filter: each row is Rec. 709 luminance (0.2126 R + 0.7152 G + 0.0722 B) times
+       one channel of the theme's text red #B3261E (0.702, 0.149, 0.118), so white becomes that red. -->
+  <svg class="defs" width="0" height="0" aria-hidden="true">
+    <filter id="darkroom-photo" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.1492 0.5021 0.0507 0 0  0.0317 0.1066 0.0108 0 0  0.0251 0.0844 0.0085 0 0  0 0 0 1 0"/>
+    </filter>
+  </svg>
   <script src="headline.js"></script>
   <script src="panel.js"></script>
 </body>

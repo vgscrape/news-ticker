@@ -61,6 +61,31 @@ body {
 }
 #context:empty { display: none; }
 
+/* ---- the picture: a fixed 200 px box, reserved before the image loads so the text never moves.
+   The image fits inside whole, from the top left, so tall screenshots and memes aren't cropped. ---- */
+
+#image {
+  display: block;
+  width: 100%;
+  height: calc(var(--step) * 50);
+  margin-bottom: calc(var(--step) * 4);
+  object-fit: contain;
+  object-position: left top;
+}
+#image[hidden] { display: none; }
+/* YouTube's feed thumbnail is 4:3 with black bars around a 16:9 frame; the crop takes them off. */
+[data-kind="youtube"] #image {
+  width: auto;
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  object-position: center;
+}
+/* Darkroom is for night use, so a photo keeps to its reds: brightness maps onto the theme's text
+   red (the filter is in panel.html), and white comes out no brighter than the headlines. */
+[data-theme="darkroom"] #image { filter: url("#darkroom-photo"); }
+.defs { position: absolute; }
+
 /* ---- the text: the theme's headline size at regular weight ---- */
 
 #sections {
@@ -84,6 +109,21 @@ blockquote {
 pre {
   font-size: var(--meta-size);
   white-space: pre-wrap;
+}
+
+/* A link in the text keeps the text's color with an underline in the muted color, so a link-heavy
+   article still reads as text; under the mouse it takes the ticker's new-headline color. Long pasted
+   addresses break anywhere rather than run past the panel's edge. */
+.link {
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--fresh);
+  text-decoration-color: var(--fresh);
 }
 
 /* Section labels (Top comments, Latest replies) and notes sit in the meta style, like the ticker's

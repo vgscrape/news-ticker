@@ -65,6 +65,18 @@ function paragraphs(html, maxChars = PREVIEW_MAX_CHARS) {
   return out;
 }
 
+// A picture's address from a feed, kept only if it is https, the only scheme the panel's page
+// policy loads images from. Feeds escape '&' in attributes; decoding twice is harmless.
+function httpsImage(raw, base) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const u = new URL(decodeEntities(raw.trim()), base);
+    return u.protocol === 'https:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 // A feed's one-line description, used in the panel when the article itself can't be fetched.
 const SUMMARY_MAX_CHARS = 600;
 const summaryOf = (html) => {
@@ -138,7 +150,9 @@ function parseRedditFeed(text, names) {
       rank: list.length + 1,
       postedAt: Date.parse(e.published),
       replies: null,
-      preview: body ? { paragraphs: paragraphs(body) } : null,
+      // The picture is the one Reddit shows with the post, 640 px wide: the image itself for an
+      // image post, the article's picture for a link (checked 11 Nov 2026).
+      preview: { paragraphs: body ? paragraphs(body) : null, image: httpsImage(e['media:thumbnail']?.url) },
     });
   }
   return groups;
@@ -205,7 +219,11 @@ function parseYoutubeFeed(doc, channel, limit) {
         postedAt: Date.parse(e.published),
         replies: null,
         views: Number.isFinite(views) ? views : null,
-        preview: description ? { paragraphs: paragraphs(description.replace(/\n/g, '<br>')) } : null,
+        // The feed's thumbnail is 480×360 with black bars above and below a 16:9 video; the panel crops them.
+        preview: {
+          paragraphs: description ? paragraphs(description.replace(/\n/g, '<br>')) : null,
+          image: httpsImage(e['media:group']?.['media:thumbnail']?.url),
+        },
       };
     });
 }
@@ -428,7 +446,8 @@ function parseMastodonLinks(links, limit) {
         postedAt: Number.isFinite(posted) ? posted : null,
         replies: null,
         posts: asArray(l.history).slice(0, 2).reduce((n, d) => n + Number(d.uses), 0),
-        preview: { summary: summaryOf(l.description) },
+        // The link card's picture, as Mastodon cached it from the article's page.
+        preview: { summary: summaryOf(l.description), image: httpsImage(l.image) },
       };
     });
 }
@@ -505,13 +524,37 @@ function parseOutletRef(raw) {
 
 const textOf = (v) => String((typeof v === 'object' && v !== null ? v['#text'] : v) ?? '');
 
+const MEDIA_FILE = /\.(mp4|m4v|webm|mov|m3u8|mp3|m4a)(\?|$)/i;
+
+// The widest picture an entry carries in media:content, media:thumbnail or an image enclosure.
+// Outlets send anything from BBC's 240 px thumbnail to PC Gamer's 1920 px original (checked
+// 11 Nov 2026); NPR, Al Jazeera and The Verge send none. Width is often left out, so an entry
+// without one counts as narrowest and only wins when nothing gives a width.
+function entryImage(e) {
+  const group = e['media:group'] ?? {};
+  const candidates = [
+    e['media:content'], group['media:content'], e['media:thumbnail'], group['media:thumbnail'], e.enclosure,
+    asArray(e.link).filter((l) => l?.rel === 'enclosure'),
+  ].flatMap(asArray);
+  let best = null;
+  for (const c of candidates) {
+    if (typeof c !== 'object' || c === null) continue;
+    const raw = c.url ?? c.href;
+    const isImage = c.medium ? c.medium === 'image' : c.type ? /^image\//.test(c.type) : !MEDIA_FILE.test(String(raw));
+    const url = isImage ? httpsImage(raw) : null;
+    const width = Number(c.width) || 0;
+    if (url && (!best || width > best.width)) best = { url, width };
+  }
+  return best?.url ?? null;
+}
+
 // RSS 2.0, Atom and RSS 1.0 (RDF) name the same parts differently.
 function feedDoc(text) {
   const doc = xml.parse(text);
   if (doc.rss) {
     return {
       title: textOf(doc.rss.channel?.title),
-      entries: asArray(doc.rss.channel?.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i.pubDate ?? i['dc:date'], summary: textOf(i.description) })),
+      entries: asArray(doc.rss.channel?.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i.pubDate ?? i['dc:date'], summary: textOf(i.description), image: entryImage(i) })),
     };
   }
   if (doc.feed) {
@@ -520,7 +563,7 @@ function feedDoc(text) {
       entries: asArray(doc.feed.entry).map((e) => {
         const links = asArray(e.link);
         const link = (links.find((l) => !l.rel || l.rel === 'alternate') ?? links[0])?.href;
-        return { title: textOf(e.title), link: String(link ?? ''), date: e.published ?? e.updated, summary: textOf(e.summary ?? e.content) };
+        return { title: textOf(e.title), link: String(link ?? ''), date: e.published ?? e.updated, summary: textOf(e.summary ?? e.content), image: entryImage(e) };
       }),
     };
   }
@@ -528,7 +571,7 @@ function feedDoc(text) {
     const rdf = doc['rdf:RDF'];
     return {
       title: textOf(rdf.channel?.title),
-      entries: asArray(rdf.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i['dc:date'], summary: textOf(i.description) })),
+      entries: asArray(rdf.item).map((i) => ({ title: textOf(i.title), link: textOf(i.link), date: i['dc:date'], summary: textOf(i.description), image: entryImage(i) })),
     };
   }
   throw new Error('not an RSS or Atom feed');
@@ -581,7 +624,7 @@ function parseOutletFeed(entries, outlet, limit, now) {
       rank: items.length + 1,
       postedAt: Number.isFinite(posted) ? posted : null,
       replies: null,
-      preview: { summary: summaryOf(e.summary) },
+      preview: { summary: summaryOf(e.summary), image: e.image ?? null },
     });
     if (items.length === limit) break;
   }
@@ -631,13 +674,22 @@ function rankThreads(board, threads, limit, now) {
       postedAt: t.time * 1000,
       activeAt,
       replies: t.replies,
-      // For the hover panel: the opening post and the replies the catalog already carries.
+      // For the hover panel: the opening post, its file, and the replies the catalog already carries.
       preview: {
         paragraphs: paragraphs(t.com ?? ''),
         replies: t.last_replies.map((r) => stripHtml(r.com ?? '')).filter(Boolean),
+        image: threadImage(board, t),
       },
     }))
     .filter((it) => it.title.length > 0);
+}
+
+// The opening post's file on 4chan's image server (tim is its stored name). A still image is shown
+// as posted; a video or PDF as the thumbnail 4chan makes for every file. A spoilered file stays
+// hidden, as it is on the board.
+function threadImage(board, t) {
+  if (!t.tim || !t.ext || t.spoiler || t.filedeleted) return null;
+  return `https://i.4cdn.org/${board}/${t.tim}${/^\.(jpg|png|gif)$/.test(t.ext) ? t.ext : 's.jpg'}`;
 }
 
 // Round-robin by rank so one chatty source can't fill the whole crawl.
@@ -691,6 +743,7 @@ module.exports = {
   get,
   REQUEST_TIMEOUT_MS,
   paragraphs,
+  httpsImage,
   SUBREDDIT_NAME,
   BOARD_NAME,
   fetchSubreddit,

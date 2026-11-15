@@ -41,9 +41,9 @@ let hovering = false;
 let lastT = null;
 
 // Hover panel. Resting the mouse on a headline for DWELL_MS fills a line under it, then asks main
-// to open its panel. 3 s is the delay picked in the design doc, so reading a headline with the
-// mouse on it doesn't open anything.
-const DWELL_MS = 3000;
+// to open its panel. 350 ms, asked for after 1.5 s (and the design doc's 3 s before it) felt slow in
+// use. Hovering holds the crawl, so a mouse left at rest still settles on one headline.
+const DWELL_MS = 350;
 root.style.setProperty('--dwell-ms', `${DWELL_MS}ms`);
 let overId = null; // headline under the mouse
 let dwellEl = null;
@@ -159,7 +159,9 @@ function advance(dt, now) {
   }
 }
 
+let frames = 0; // read by snap, to tell a held ticker from a stopped animation loop
 function frame(t) {
+  frames++;
   const dt = lastT == null ? 0 : Math.min((t - lastT) / 1000, MAX_DT_S);
   lastT = t;
   advance(dt, t);
@@ -277,6 +279,11 @@ wrap.addEventListener('mouseleave', () => {
   hovering = false;
   setOver(null);
 });
+// main saw the cursor outside the ticker while this window still thought it was inside.
+window.ticker.onHoverClear(() => {
+  hovering = false;
+  setOver(null);
+});
 // mousemove rather than mouseover: after a wheel scrub the mouse may still be inside the same
 // element, which fires no mouseover, and the new headline under it must still be found.
 wrap.addEventListener('mousemove', (e) => setOver(e.target.closest('.item')));
@@ -334,8 +341,12 @@ window.tickerDebug = () => ({
   total,
   view: viewSize(),
   firstSize: sizes[0] ?? null,
+  dwellMs: DWELL_MS,
   dwelling: dwellEl?.dataset.id ?? null,
   previewOpen,
+  hovering,
+  paused: control.paused,
+  frames,
   font: document.fonts.check(`16px ${getComputedStyle(root).getPropertyValue('--face').split(',')[0]}`),
 });
 

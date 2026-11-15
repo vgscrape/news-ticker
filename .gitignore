@@ -3,3 +3,4 @@ node_modules/
 *.blend1
 Thumbs.db
 dist/
+snap*.png
