@@ -54,6 +54,18 @@ function checkItem(it) {
 
 // Offline checks first, so a network failure still tells us the parsers are right.
 assert.equal(stripHtml('Joe&#039;s <b>post</b><br>line<wbr>two &amp; more'), "Joe's post linetwo & more");
+
+// A crosspost's [link] is a path on reddit, not an address; it once failed the whole feed.
+{
+  const entry = (id, href) => `<entry><category term="accelerate"/><id>${id}</id><title>t ${id}</title>`
+    + `<link href="https://www.reddit.com/r/accelerate/comments/${id}/x/"/><published>2026-11-15T20:00:00+00:00</published>`
+    + `<content type="html">&lt;span&gt;&lt;a href=&quot;${href}&quot;&gt;[link]&lt;/a&gt;&lt;/span&gt;</content></entry>`;
+  const feed = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${entry('t3_a', '/r/LocalLLaMA/comments/1xw/poll/')}${entry('t3_b', 'https://example.com/story')}</feed>`;
+  const [cross, article] = parseRedditFeed(feed, ['accelerate']).get('accelerate');
+  assert.equal(cross.domain, null, 'a crosspost reads as a reddit discussion');
+  assert.equal(article.domain, 'example.com');
+  console.log('reddit crosspost: parsed, no domain; article beside it keeps example.com');
+}
 const now = 1_800_000_000_000;
 // 4chan ranks by the pace of the last 5 replies, whatever the thread's age, and drops threads with
 // no reply in a day. Times are seconds, as in the catalog.

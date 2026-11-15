@@ -132,7 +132,10 @@ function parseRedditFeed(text, names) {
     const linked = html.match(/<a href="([^"]+)">\[link\]<\/a>/);
     let domain = null;
     if (linked) {
-      const host = new URL(decodeEntities(linked[1])).hostname.replace(/^www\./, '');
+      // A crosspost's link is a path on reddit (/r/MMORPG/comments/...). Read without a base it
+      // threw, which failed the whole combined feed and left Reddit 20 h old (15 Nov 2026).
+      linked[1] = new URL(decodeEntities(linked[1]), 'https://www.reddit.com').href;
+      const host = new URL(linked[1]).hostname.replace(/^www\./, '');
       if (!REDDIT_HOSTS.test(host)) domain = host;
     }
     // A text post's body sits between Reddit's SC_OFF/SC_ON markers (checked 10 Nov 2026).
