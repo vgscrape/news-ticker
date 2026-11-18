@@ -160,7 +160,22 @@ function advance(dt, now) {
 }
 
 let frames = 0; // read by snap, to tell a held ticker from a stopped animation loop
+// A fullscreen game is in front (main watches for it): the loop stops outright rather than holding,
+// so the ticker draws nothing until the game goes. lastT resets so it resumes without a jump.
+let gaming = false;
+let looping = true;
+window.ticker.onGaming((on) => {
+  gaming = on;
+  if (on || looping) return;
+  looping = true;
+  lastT = null;
+  requestAnimationFrame(frame);
+});
 function frame(t) {
+  if (gaming) {
+    looping = false;
+    return;
+  }
   frames++;
   const dt = lastT == null ? 0 : Math.min((t - lastT) / 1000, MAX_DT_S);
   lastT = t;
@@ -349,6 +364,8 @@ window.tickerDebug = () => ({
   previewOpen,
   hovering,
   paused: control.paused,
+  gaming,
+  looping,
   frames,
   font: document.fonts.check(`16px ${getComputedStyle(root).getPropertyValue('--face').split(',')[0]}`),
 });

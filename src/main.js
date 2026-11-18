@@ -31,6 +31,7 @@ const {
 } = require('./feeds');
 const { previewRequests, fetchPreviewPart, previewView, viewLinks } = require('./preview');
 const THEMES = require('./themes');
+const { watchGames } = require('./gamewatch');
 
 const BAND_H = 32;
 // Anonymous Reddit RSS allows about one request per 60 s window; 70 s leaves slack for clock skew.
@@ -107,6 +108,24 @@ let ticker = null;
 let sourcesWin = null;
 let tray = null;
 let paused = false;
+// While a fullscreen game is in front the ticker does no work: the crawl stops drawing and every
+// fetch that comes due waits, then runs once when you leave the game. Pinframe's flips showed up as
+// hitches in games; this keeps the ticker from doing the same.
+let gaming = false;
+const heldTicks = new Set();
+function heldForGame(tick) {
+  if (!gaming) return false;
+  heldTicks.add(tick);
+  return true;
+}
+function setGaming(on) {
+  gaming = on;
+  ticker?.webContents.send('gaming', on);
+  if (on) return;
+  const due = [...heldTicks];
+  heldTicks.clear();
+  for (const tick of due) tick();
+}
 let lastRedditAt = 0;
 let redditTimer = null;
 let chanTimer = null;
@@ -377,13 +396,14 @@ function watchReddit() {
     // A check that comes late means the PC slept; the loop's own timer fires on waking, so wait a round.
     const woke = Date.now() - lastCheck > 2 * 60_000;
     lastCheck = Date.now();
-    if (woke || !config.subreddits.length || Date.now() - lastRedditAt < REDDIT_STALL_MS) return;
+    if (woke || gaming || !config.subreddits.length || Date.now() - lastRedditAt < REDDIT_STALL_MS) return;
     errorLog(`Reddit: no request for ${Math.round((Date.now() - lastRedditAt) / 60_000)} min, restarting its loop`);
     redditTick();
   }, 60_000);
 }
 
 async function redditTick() {
+  if (heldForGame(redditTick)) return;
   const subs = config.subreddits;
   if (subs.length === 0) return scheduleReddit(REDDIT_GAP_MS);
   const target = combinedNext || subs.length === 1 ? null : topUpTarget();
@@ -477,6 +497,7 @@ async function refreshNow() {
 // Each outlet is a different site, so there is no shared rate limit to space requests for.
 let outletsTimer = null;
 async function outletsTick() {
+  if (heldForGame(outletsTick)) return;
   clearTimeout(outletsTimer);
   for (const o of config.outlets) {
     try {
@@ -492,6 +513,7 @@ async function outletsTick() {
 
 let hnTimer = null;
 async function hnTick() {
+  if (heldForGame(hnTick)) return;
   clearTimeout(hnTimer);
   if (config.hackerNews) {
     try {
@@ -507,6 +529,7 @@ async function hnTick() {
 
 let trendsTimer = null;
 async function trendsTick() {
+  if (heldForGame(trendsTick)) return;
   clearTimeout(trendsTimer);
   for (const k of trendKeys().filter((key) => !isXKey(key))) {
     try {
@@ -525,6 +548,7 @@ async function trendsTick() {
 // as it is, and the next request waits out the rest of the 30 min.
 let xTimer = null;
 async function xTick() {
+  if (heldForGame(xTick)) return;
   clearTimeout(xTimer);
   const k = trendKeys().find(isXKey);
   if (!k) return;
@@ -545,6 +569,7 @@ async function xTick() {
 
 let youtubeTimer = null;
 async function youtubeTick() {
+  if (heldForGame(youtubeTick)) return;
   clearTimeout(youtubeTimer);
   for (const [i, ch] of config.youtube.entries()) {
     if (i > 0) await new Promise((r) => setTimeout(r, YOUTUBE_GAP_MS));
@@ -560,6 +585,7 @@ async function youtubeTick() {
 }
 
 async function chanTick() {
+  if (heldForGame(chanTick)) return;
   clearTimeout(chanTimer);
   for (const [i, board] of config.boards.entries()) {
     if (i > 0) await new Promise((r) => setTimeout(r, CHAN_GAP_MS));
@@ -1448,6 +1474,26 @@ async function runSnap() {
   const s = SPEEDS[config.speed];
   const expected = effectiveDirection() === 'crawl' ? s.crawlPxS : oneRow ? 'stepped, holds' : s.rollPxS;
   console.log(`scroll: ${Math.round(pxS)} px/s at ${config.speed} (expected ${expected})`);
+  // A fullscreen game in front: the crawl stops drawing and a fetch that comes due waits for the
+  // game to go, then runs.
+  const dbg = () => ticker.webContents.executeJavaScript('window.tickerDebug()');
+  setGaming(true);
+  await sleep(500);
+  const g1 = await dbg();
+  hnTick();
+  const hnHeld = heldTicks.has(hnTick);
+  await sleep(1000);
+  const g2 = await dbg();
+  const hnBefore = cache.hn?.fetchedAt ?? 0;
+  setGaming(false);
+  for (let i = 0; i < 60 && (cache.hn?.fetchedAt ?? 0) === hnBefore; i++) await sleep(250);
+  const g3 = await dbg();
+  const gameOk = !g1.looping && g2.frames === g1.frames && g2.travelled === g1.travelled && hnHeld
+    && (!config.hackerNews || cache.hn.fetchedAt > hnBefore) && g3.looping && g3.frames > g2.frames;
+  console.log(`game: frames ${g1.frames} -> ${g2.frames} during, ${g3.frames} after; Hacker News held ${hnHeld}, `
+    + `fetched after ${(cache.hn?.fetchedAt ?? 0) > hnBefore}${gameOk ? '' : ' (FAILED)'}`);
+  // --game stops here, before the sources window, which takes focus.
+  if (process.argv.includes('--game')) return app.quit();
   // Refresh now: every non-Reddit source refetches, and the crawl restarts its pass.
   const before = Date.now();
   await refreshNow();
@@ -1577,6 +1623,7 @@ if (!snapPath && !app.requestSingleInstanceLock()) {
     trendsTick();
     xTick();
     if (snapPath) runSnap();
+    else watchGames(() => new Set(app.getAppMetrics().map((m) => m.pid)), setGaming);
   });
   // The ticker lives in the tray; closing the sources window must not quit it.
   app.on('window-all-closed', () => {});

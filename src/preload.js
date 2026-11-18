@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('ticker', {
   openLink: (url) => ipcRenderer.send('open:link', url),
   menu: (id) => ipcRenderer.send('menu', id),
   onDismiss: (fn) => ipcRenderer.on('dismiss', (_e, id) => fn(id)),
+  onGaming: (fn) => ipcRenderer.on('gaming', (_e, on) => fn(on)),
   shown: (id) => ipcRenderer.send('shown', id),
   // Hover panel: the ticker reports the headline under the mouse and a finished dwell; the panel
   // draws what main sends and reports the mouse entering or leaving it.
