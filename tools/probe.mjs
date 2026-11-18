@@ -8,9 +8,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const viaElectron = Boolean(process.versions.electron);
 const {
-  fetchSubreddit,
-  fetchRedditTop,
-  parseRedditFeed,
+  redditItems,
   parseYoutubeRef,
   resolveYoutubeChannel,
   fetchYoutube,
@@ -55,16 +53,30 @@ function checkItem(it) {
 // Offline checks first, so a network failure still tells us the parsers are right.
 assert.equal(stripHtml('Joe&#039;s <b>post</b><br>line<wbr>two &amp; more'), "Joe's post linetwo & more");
 
-// A crosspost's [link] is a path on reddit, not an address; it once failed the whole feed.
+// Reddit posts as src/reddit.js reads them off the page. A crosspost's url is a path on reddit,
+// not an address (it once failed the whole feed); an image post keeps its picture; a text post from
+// the several-subreddit list has no body and says so, while one with an empty body has no text.
+const post = (id, sub, more) => ({ id, title: `t ${id}`, sub, permalink: `/r/${sub}/comments/${id}/x/`, url: null, createdMs: 1_794_946_659_000, isSelf: false, isImage: false, bodyHtml: null, ...more });
 {
-  const entry = (id, href) => `<entry><category term="accelerate"/><id>${id}</id><title>t ${id}</title>`
-    + `<link href="https://www.reddit.com/r/accelerate/comments/${id}/x/"/><published>2026-11-15T20:00:00+00:00</published>`
-    + `<content type="html">&lt;span&gt;&lt;a href=&quot;${href}&quot;&gt;[link]&lt;/a&gt;&lt;/span&gt;</content></entry>`;
-  const feed = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">${entry('t3_a', '/r/LocalLLaMA/comments/1xw/poll/')}${entry('t3_b', 'https://example.com/story')}</feed>`;
-  const [cross, article] = parseRedditFeed(feed, ['accelerate']).get('accelerate');
+  const got = redditItems([
+    post('t3_a', 'accelerate', { url: '/r/LocalLLaMA/comments/1xw/poll/' }),
+    post('t3_b', 'accelerate', { url: 'https://example.com/story' }),
+    post('t3_c', 'accelerate', { url: 'https://i.redd.it/abc.jpeg', isImage: true }),
+    post('t3_d', 'accelerate', { url: '/r/accelerate/comments/t3_d/x/', isSelf: true }),
+    post('t3_e', 'accelerate', { isSelf: true, bodyHtml: '<p>First point.</p><p>Second &amp; third.</p>' }),
+    post('t3_f', 'accelerate', { isSelf: true, bodyHtml: '' }),
+  ], ['accelerate']).get('accelerate');
+  const [cross, article, pic, listed, text, empty] = got;
   assert.equal(cross.domain, null, 'a crosspost reads as a reddit discussion');
-  assert.equal(article.domain, 'example.com');
-  console.log('reddit crosspost: parsed, no domain; article beside it keeps example.com');
+  assert.deepEqual([article.domain, article.link, article.url], ['example.com', 'https://example.com/story', 'https://www.reddit.com/r/accelerate/comments/t3_b/x/']);
+  assert.deepEqual([pic.domain, pic.preview.image], [null, 'https://i.redd.it/abc.jpeg']);
+  assert.deepEqual([listed.preview.textUnread, listed.preview.paragraphs], [true, null]);
+  assert.deepEqual([text.preview.textUnread, text.preview.paragraphs], [false, ['First point.', 'Second & third.']]);
+  assert.deepEqual([empty.preview.textUnread, empty.preview.paragraphs], [false, null]);
+  assert.deepEqual(got.map((i) => i.rank), [1, 2, 3, 4, 5, 6]);
+  assert.match(previewView(listed, {}).sections[0].note, /leaves out this post’s text/);
+  assert.equal(previewView(empty, {}).sections[0].note, 'This post has no text.');
+  console.log('reddit posts: crosspost, article, picture, text and missing text all read');
 }
 const now = 1_800_000_000_000;
 // 4chan ranks by the pace of the last 5 replies, whatever the thread's age, and drops threads with
@@ -111,15 +123,9 @@ assert.ok(mixed.slice(0, 10).filter((i) => i.kind === 'reddit').length <= 4, 'Re
 const heavy = mix([src('reddit', 'a', 30), src('hn', 'h', 5)]);
 assert.ok(longestRun(heavy) <= 6 && heavy.findLastIndex((i) => i.kind === 'hn') >= 28, heavy.map((i) => i.kind[0]).join(''));
 assert.deepEqual(mix([[], src('hn', 'hn', 2)]).map((i) => i.id), ['hn/hn:0', 'hn/hn:1']);
-// Combined feed: entries split by <category term>, case-insensitively, ranks counted per subreddit.
-const entry = (id, term) =>
-  `<entry><category term="${term}" label="r/${term}"/><content type="html">x</content><id>${id}</id>` +
-  `<link href="https://www.reddit.com/r/${term}/comments/${id}/" /><published>2026-11-09T04:02:37+00:00</published><title>${id}</title></entry>`;
-const groups = parseRedditFeed(
-  `<feed xmlns="http://www.w3.org/2005/Atom">${entry('t3_a', 'worldnews')}${entry('t3_b', 'ClaudeAI')}${entry('t3_c', 'worldnews')}${entry('t3_d', 'other')}</feed>`,
-  ['worldnews', 'claudeai'],
-);
-assert.deepEqual(groups.get('worldnews').map((i) => [i.title, i.rank]), [['t3_a', 1], ['t3_c', 2]]);
+// Several subreddits on one page: posts split by subreddit, case-insensitively, ranks per subreddit.
+const groups = redditItems([post('t3_a', 'worldnews'), post('t3_b', 'ClaudeAI'), post('t3_c', 'worldnews'), post('t3_d', 'other')], ['worldnews', 'claudeai']);
+assert.deepEqual(groups.get('worldnews').map((i) => [i.title, i.rank]), [['t t3_a', 1], ['t t3_c', 2]]);
 assert.deepEqual(groups.get('claudeai').map((i) => [i.source, i.rank]), [['r/claudeai', 1]]);
 // YouTube channel references in the forms people paste.
 const UC = 'UChqUTb7kYRX8-EiaN3XFrSQ';
@@ -207,13 +213,7 @@ assert.equal(xt[0].id, 'x:23424977:#ai');
 assert.equal(parseXTrends([{ trend_name: 'a' }, { trend_name: 'b' }], 'GB', 1).length, 1);
 assert.deepEqual(['US', 'GB', 'DE'].map(xLabel), ['X', 'X GB', 'X worldwide']);
 
-// Hover panel. A Reddit text post's body comes from the feed, without Reddit's "submitted by" footer.
-const textPost = parseRedditFeed(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><category term="news"/>
-  <content type="html">&lt;!-- SC_OFF --&gt;&lt;div class="md"&gt;&lt;p&gt;First point.&lt;/p&gt;&lt;p&gt;Second &amp;amp; third.&lt;/p&gt;&lt;/div&gt;&lt;!-- SC_ON --&gt; &amp;#32; submitted by &lt;a href="https://www.reddit.com/user/x"&gt;/u/x&lt;/a&gt; &lt;a href="https://www.reddit.com/r/news/comments/t3_e/"&gt;[link]&lt;/a&gt;</content>
-  <id>t3_e</id><link href="https://www.reddit.com/r/news/comments/t3_e/"/><published>2026-11-09T04:02:37+00:00</published><title>Self post</title></entry></feed>`, ['news']).get('news')[0];
-assert.deepEqual(textPost.preview, { paragraphs: ['First point.', 'Second & third.'], image: null });
-assert.equal(textPost.link, null);
-// Readability finds the article and only its text comes through: no menu, script or footer, the
+// Hover panel. Readability finds the article and only its text comes through: no menu, script or footer, the
 // repeated headline dropped, a quote's paragraphs marked as quote, list items kept as items.
 const longPara = (n) => `Paragraph ${n} of the story carries enough ordinary words to look like an article to a reader view, which weighs text length and commas, so it goes on a little, and then a little more.`;
 const art = articleBlocks(`<!doctype html><html><head><title>Big news | Example</title><script>var tracking = 1;</script></head><body>
@@ -249,13 +249,11 @@ assert.deepEqual(previewView(hnItem, { comments: { value: [{ by: 'pg', paragraph
 assert.deepEqual(previewRequests(ranked[0]), []);
 assert.deepEqual(previewView(ranked[0], {}).sections.map((s) => s.heading ?? 'text'), ['Latest replies']);
 assert.deepEqual(previewView(xt[0], {}).sections, [{ note: 'X sends its trends without posts. Open in browser shows them on X.' }]);
-// Pictures. Reddit's media:thumbnail with its escaped '&'; an outlet entry's widest picture (the
+// Pictures. A Reddit image post's own image; an outlet entry's widest picture (the
 // Guardian sends 140 and 460 px versions), an image enclosure rather than a video, no plain http;
 // 4chan's file as posted, a video's thumbnail, a spoiler left hidden.
-const picPost = parseRedditFeed(`<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><entry><category term="pics"/>
-  <content type="html">x</content><id>t3_p</id><link href="https://www.reddit.com/r/pics/comments/t3_p/"/><published>2026-11-09T04:02:37+00:00</published>
-  <title>Pic</title><media:thumbnail url="https://preview.redd.it/a.jpeg?width=640&amp;crop=smart&amp;s=1"/></entry></feed>`, ['pics']).get('pics')[0];
-assert.equal(picPost.preview.image, 'https://preview.redd.it/a.jpeg?width=640&crop=smart&s=1');
+const picPost = redditItems([post('t3_p', 'pics', { url: 'https://i.redd.it/a.jpeg', isImage: true })], ['pics']).get('pics')[0];
+assert.equal(picPost.preview.image, 'https://i.redd.it/a.jpeg');
 const pics = feedDoc(`<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>P</title>
   <item><title>Sized</title><link>https://example.com/1</link>
     <media:content width="140" url="https://img.example.com/a.jpg?width=140&amp;q=85"/><media:content width="460" url="https://img.example.com/a.jpg?width=460&amp;q=85"/></item>
@@ -291,27 +289,17 @@ assert.deepEqual([videoPage.status, videoPage.image, videoPage.sections], [
 assert.equal(previewView({ ...picPost, link: 'https://example.com/x' }, { article: ogValue(art.blocks) }).image, picPost.preview.image);
 console.log('offline checks ok');
 
-// Reddit allows one anonymous RSS request a minute, so back-to-back probes (or a running ticker
-// on the same connection) can see a 429; wait out the window once.
-async function politely(fn) {
-  try {
-    return await fn();
-  } catch (e) {
-    if (!e.retryAfterS) throw e;
-    console.log(`${e.message}; waiting ${e.retryAfterS + 2}s for the rate-limit window`);
-    await new Promise((res) => setTimeout(res, (e.retryAfterS + 2) * 1000));
-    return fn();
-  }
-}
-
-const combined = await politely(() => fetchRedditTop([sub, 'pcgaming'], 100));
+// Reddit's own pages, read in a hidden window: several subreddits at once (the older layout) and
+// one on its own (the current layout, scrolled until it has 10).
+const { readRedditTop } = require('../src/reddit.js');
+const combined = await readRedditTop([sub, 'pcgaming'], 100);
 const counts = [...combined].map(([n, items]) => `r/${n} ${items.length}`).join(', ');
-assert.ok(combined.get(sub).length > 0, `combined feed had nothing from r/${sub}`);
-console.log(`combined feed: ${counts}`);
-await new Promise((res) => setTimeout(res, 62_000));
+assert.ok(combined.get(sub).length > 0, `combined list had nothing from r/${sub}`);
+[...combined.values()].flat().forEach(checkItem);
+console.log(`combined list: ${counts}`);
 
-const r = await politely(() => fetchSubreddit(sub, 10));
-assert.ok(r.length > 0, `r/${sub} returned no posts`);
+const r = (await readRedditTop([sub], 10)).get(sub);
+assert.equal(r.length, 10, `r/${sub} gave ${r.length} posts, not 10`);
 r.forEach(checkItem);
 console.log(`r/${sub}: ${r.length} posts, ${r.filter((it) => it.preview.image).length} with a picture`);
 for (const it of r.slice(0, 4)) console.log(`  #${it.rank} ${it.title.slice(0, 80)}  [${it.domain ?? 'self'}]`);

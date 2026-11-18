@@ -4,8 +4,6 @@ const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, net, safeStorage, 
 const {
   SUBREDDIT_NAME,
   BOARD_NAME,
-  fetchSubreddit,
-  fetchRedditTop,
   fetchBoard,
   rankThreads,
   mix,
@@ -32,10 +30,12 @@ const {
 const { previewRequests, fetchPreviewPart, previewView, viewLinks } = require('./preview');
 const THEMES = require('./themes');
 const { watchGames } = require('./gamewatch');
+const { readRedditTop } = require('./reddit');
 
 const BAND_H = 32;
-// Anonymous Reddit RSS allows about one request per 60 s window; 70 s leaves slack for clock skew.
-const REDDIT_GAP_MS = 70_000;
+// Each Reddit read loads Reddit's page in a hidden window (about 0.6 s of CPU, measured 18 Nov 2026),
+// and the top of the day moves slowly, so reads are 2 min apart: the all-subreddit list every 4 min.
+const REDDIT_GAP_MS = 2 * 60_000;
 const CHAN_EVERY_MS = 3 * 60_000;
 const CHAN_GAP_MS = 1_100; // 4chan API rule: no more than one request per second
 // Google Trends and Bluesky publish new topics every few minutes; 10 min keeps them current.
@@ -408,16 +408,16 @@ async function redditTick() {
   if (subs.length === 0) return scheduleReddit(REDDIT_GAP_MS);
   const target = combinedNext || subs.length === 1 ? null : topUpTarget();
   combinedNext = !combinedNext;
-  const errKey = target ? `r/${target}` : 'Reddit combined feed';
-  let wait = REDDIT_GAP_MS;
+  const errKey = target ? `r/${target}` : 'Reddit combined list';
+  const wait = REDDIT_GAP_MS;
   lastRedditAt = Date.now();
   try {
     if (target) {
-      const items = await deadline(fetchSubreddit(target, config.perSource), `r/${target}`);
+      const items = (await deadline(readRedditTop([target], config.perSource), `r/${target}`)).get(target);
       cache.reddit[target] = { ...cache.reddit[target], full: items, fullAt: Date.now() };
       mergeReddit(target);
     } else {
-      const groups = await deadline(fetchRedditTop(subs, COMBINED_LIMIT), 'Reddit combined feed');
+      const groups = await deadline(readRedditTop(subs, COMBINED_LIMIT), 'Reddit combined list');
       for (const s of subs) {
         cache.reddit[s] = { ...cache.reddit[s], combined: groups.get(s), combinedAt: Date.now() };
         mergeReddit(s);
@@ -430,7 +430,6 @@ async function redditTick() {
     }
   } catch (e) {
     errors.set(errKey, e.message);
-    if (e.retryAfterS) wait = Math.max(wait, (e.retryAfterS + 2) * 1000);
   }
   publish();
   scheduleReddit(wait);

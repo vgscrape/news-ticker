@@ -231,6 +231,9 @@ function previewView(item, got) {
     sections.push({ blocks: textBlocks(own.paragraphs) });
   } else if (item.kind === 'youtube') {
     empty('This video has no description.');
+  } else if (item.kind === 'reddit' && own.textUnread) {
+    // Reddit's list of several subreddits leaves out a text post's body.
+    empty('Reddit’s list leaves out this post’s text. Open in browser to read it.');
   } else if (item.kind === 'reddit') {
     // Image, video and gallery posts link back to Reddit and carry no text.
     empty('This post has no text.');

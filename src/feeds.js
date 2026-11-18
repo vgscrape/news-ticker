@@ -102,67 +102,46 @@ async function get(url, headers = {}) {
   });
 }
 
-// Reddit's JSON endpoints answer 403 without OAuth; the RSS feed does not.
-// RSS carries no vote counts, so feed order (top of the past day) is the popularity signal.
-// names can be several subreddits: Reddit serves r/a+b+c as one feed sorted across all of them,
-// so one request (of the one-a-minute allowance) covers every subreddit.
-async function fetchRedditTop(names, limit) {
-  const path = names.join('+');
-  const res = await get(`https://www.reddit.com/r/${path}/top/.rss?t=day&limit=${limit}`);
-  if (!res.ok) {
-    const err = new Error(`${names.length > 1 ? 'Reddit combined feed' : `r/${path}`}: HTTP ${res.status}`);
-    // Anonymous RSS gets about one request per minute; the header says when the window resets.
-    err.retryAfterS = Number(res.headers.get('x-ratelimit-reset')) || null;
-    throw err;
-  }
-  return parseRedditFeed(await res.text(), names);
-}
-
-// Returns Map(configured name -> items in feed order). Each entry's <category term> names its
-// subreddit; it's matched case-insensitively because Reddit may report a different case.
-function parseRedditFeed(text, names) {
+// Reddit ended its RSS feeds (every feed answered "Not Found" from 18 Nov 2026) and its JSON
+// answers 403 without OAuth, so src/reddit.js reads Reddit's own listing page in a hidden window
+// and hands the posts it found here. posts: what the page shows, in its order:
+//   { id: 't3_…', title, sub, permalink, url, createdMs, isSelf, isImage, bodyHtml }
+// bodyHtml is null when the page doesn't carry the text (the several-subreddit list never does),
+// and '' for a post with no text.
+// Returns Map(configured name -> items in page order); subreddits match case-insensitively
+// because Reddit reports its own case (GamingLeaksAndRumours).
+function redditItems(posts, names) {
   const byLower = new Map(names.map((n) => [n.toLowerCase(), n]));
   const groups = new Map(names.map((n) => [n, []]));
-  for (const e of asArray(xml.parse(text).feed?.entry)) {
-    const term = String(asArray(e.category)[0]?.term ?? '');
-    const name = byLower.get(term.toLowerCase()) ?? (names.length === 1 ? names[0] : null);
-    if (!name) continue;
-    const html = typeof e.content === 'string' ? e.content : (e.content?.['#text'] ?? '');
-    // The "[link]" anchor is the submitted URL; for self posts it points back at reddit.
-    const linked = html.match(/<a href="([^"]+)">\[link\]<\/a>/);
-    let domain = null;
-    if (linked) {
-      // A crosspost's link is a path on reddit (/r/MMORPG/comments/...). Read without a base it
-      // threw, which failed the whole combined feed and left Reddit 20 h old (15 Nov 2026).
-      linked[1] = new URL(decodeEntities(linked[1]), 'https://www.reddit.com').href;
-      const host = new URL(linked[1]).hostname.replace(/^www\./, '');
-      if (!REDDIT_HOSTS.test(host)) domain = host;
-    }
-    // A text post's body sits between Reddit's SC_OFF/SC_ON markers (checked 10 Nov 2026).
-    const body = html.match(/<div class="md">([\s\S]*?)<\/div>\s*<!-- SC_ON -->/)?.[1];
+  for (const p of posts) {
+    const name = byLower.get(String(p.sub).toLowerCase());
+    if (!name || !p.title || !p.permalink) continue;
+    // A crosspost's url is a path on reddit (/r/MMORPG/comments/...), so it's read with a base.
+    const linked = p.url ? new URL(p.url, 'https://www.reddit.com').href : null;
+    const host = linked ? new URL(linked).hostname.replace(/^www\./, '') : '';
+    const domain = linked && !p.isSelf && !REDDIT_HOSTS.test(host) ? host : null;
     const list = groups.get(name);
     list.push({
-      id: `reddit:${e.id}`,
+      id: `reddit:${p.id}`,
       kind: 'reddit',
       source: `r/${name}`,
-      title: decodeEntities(String(e.title)).trim(),
-      url: asArray(e.link)[0].href,
+      title: String(p.title).trim(),
+      url: new URL(p.permalink, 'https://www.reddit.com').href,
       domain,
       // The submitted article, for the hover panel; the headline itself opens the discussion.
-      link: domain ? decodeEntities(linked[1]) : null,
+      link: domain ? linked : null,
       rank: list.length + 1,
-      postedAt: Date.parse(e.published),
+      postedAt: Number.isFinite(p.createdMs) ? p.createdMs : null,
       replies: null,
-      // The picture is the one Reddit shows with the post, 640 px wide: the image itself for an
-      // image post, the article's picture for a link (checked 11 Nov 2026).
-      preview: { paragraphs: body ? paragraphs(body) : null, image: httpsImage(e['media:thumbnail']?.url) },
+      // An image post's picture is the image itself; a link's comes from its article's page.
+      preview: {
+        paragraphs: p.bodyHtml ? paragraphs(p.bodyHtml) : null,
+        textUnread: Boolean(p.isSelf && p.bodyHtml == null),
+        image: p.isImage ? httpsImage(linked) : null,
+      },
     });
   }
   return groups;
-}
-
-async function fetchSubreddit(name, limit) {
-  return (await fetchRedditTop([name], limit)).get(name);
 }
 
 // ---- YouTube: every channel has a public Atom feed of its latest 15 uploads, no key needed.
@@ -749,9 +728,7 @@ module.exports = {
   httpsImage,
   SUBREDDIT_NAME,
   BOARD_NAME,
-  fetchSubreddit,
-  fetchRedditTop,
-  parseRedditFeed,
+  redditItems,
   parseYoutubeRef,
   resolveYoutubeChannel,
   parseYoutubeFeed,
